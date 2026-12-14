@@ -1,0 +1,6 @@
+{
+  "name": "PaperPulse",
+  "description": "Simple real-time paper trading terminal with interactive candlestick chart, two-button Long/Short execution, on-chart position and trade history markers, and live capital P&L tracking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
