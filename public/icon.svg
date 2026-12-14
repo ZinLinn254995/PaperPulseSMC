@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0E1726" />
+      <stop offset="100%" stop-color="#080C14" />
+    </linearGradient>
+    <linearGradient id="bull" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#34D399" />
+      <stop offset="100%" stop-color="#10B981" />
+    </linearGradient>
+    <linearGradient id="pulse" x1="88" y1="356" x2="424" y2="144" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#34D399" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)" />
+  <rect x="14" y="14" width="484" height="484" rx="100" stroke="#1E293B" stroke-width="6" />
+  <!-- Subtle chart grid hairlines -->
+  <line x1="84" y1="168" x2="428" y2="168" stroke="#1E293B" stroke-width="2" stroke-opacity="0.7" />
+  <line x1="84" y1="256" x2="428" y2="256" stroke="#1E293B" stroke-width="2" stroke-opacity="0.7" />
+  <line x1="84" y1="344" x2="428" y2="344" stroke="#1E293B" stroke-width="2" stroke-opacity="0.7" />
+  <!-- Candle 1 (Bearish muted slate/rose) -->
+  <line x1="150" y1="210" x2="150" y2="368" stroke="#64748B" stroke-width="10" stroke-linecap="round" />
+  <rect x="128" y="246" width="44" height="86" rx="10" fill="#334155" />
+  <!-- Candle 2 (Bullish emerald) -->
+  <line x1="256" y1="158" x2="256" y2="338" stroke="#10B981" stroke-width="10" stroke-linecap="round" />
+  <rect x="234" y="196" width="44" height="106" rx="10" fill="url(#bull)" />
+  <!-- Candle 3 (Breakout sky/emerald) -->
+  <line x1="362" y1="108" x2="362" y2="280" stroke="#38BDF8" stroke-width="10" stroke-linecap="round" />
+  <rect x="340" y="140" width="44" height="104" rx="10" fill="#38BDF8" />
+  <!-- Rising pulse curve -->
+  <path d="M96 364 L168 336 L248 258 L314 274 L414 148" stroke="url(#pulse)" stroke-width="16" stroke-linecap="round" stroke-linejoin="round" />
+  <circle cx="414" cy="148" r="14" fill="#34D399" />
+</svg>

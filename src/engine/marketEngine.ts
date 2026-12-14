@@ -7,46 +7,85 @@ import {
   TradeSide,
 } from '../types/trading';
 
-export const MARKET_PAIRS: MarketPairConfig[] = [
-  {
-    id: 'BTC/USDT',
-    symbol: 'BTCUSDT',
-    name: 'Bitcoin',
-    decimals: 2,
-  },
-  {
-    id: 'ETH/USDT',
-    symbol: 'ETHUSDT',
-    name: 'Ethereum',
-    decimals: 2,
-  },
-  {
-    id: 'SOL/USDT',
-    symbol: 'SOLUSDT',
-    name: 'Solana',
-    decimals: 2,
-  },
-  {
-    id: 'PAXG/USDT',
-    symbol: 'PAXGUSDT',
-    name: 'Gold Spot (PAXG)',
-    decimals: 2,
-  },
+export const PINNED_DEFAULT_PAIRS: PairId[] = [
+  'BTC/USDT',
+  'ETH/USDT',
+  'SOL/USDT',
+  'PAXG/USDT',
 ];
 
-export const PAIR_MAP: Record<PairId, MarketPairConfig> = MARKET_PAIRS.reduce(
+export const MARKET_PAIRS: MarketPairConfig[] = [
+  { id: 'BTC/USDT', symbol: 'BTCUSDT', name: 'Bitcoin', decimals: 2, category: 'major' },
+  { id: 'ETH/USDT', symbol: 'ETHUSDT', name: 'Ethereum', decimals: 2, category: 'major' },
+  { id: 'SOL/USDT', symbol: 'SOLUSDT', name: 'Solana', decimals: 2, category: 'major' },
+  { id: 'BNB/USDT', symbol: 'BNBUSDT', name: 'BNB', decimals: 2, category: 'major' },
+  { id: 'XRP/USDT', symbol: 'XRPUSDT', name: 'XRP', decimals: 4, category: 'major' },
+  { id: 'PAXG/USDT', symbol: 'PAXGUSDT', name: 'Gold Spot (PAXG)', decimals: 2, category: 'gold' },
+  { id: 'DOGE/USDT', symbol: 'DOGEUSDT', name: 'Dogecoin', decimals: 5, category: 'meme' },
+  { id: 'ADA/USDT', symbol: 'ADAUSDT', name: 'Cardano', decimals: 4, category: 'alt' },
+  { id: 'SUI/USDT', symbol: 'SUIUSDT', name: 'Sui', decimals: 4, category: 'alt' },
+  { id: 'AVAX/USDT', symbol: 'AVAXUSDT', name: 'Avalanche', decimals: 2, category: 'alt' },
+  { id: 'LINK/USDT', symbol: 'LINKUSDT', name: 'Chainlink', decimals: 3, category: 'defi' },
+  { id: 'TON/USDT', symbol: 'TONUSDT', name: 'Toncoin', decimals: 3, category: 'alt' },
+  { id: 'TRX/USDT', symbol: 'TRXUSDT', name: 'TRON', decimals: 4, category: 'alt' },
+  { id: 'LTC/USDT', symbol: 'LTCUSDT', name: 'Litecoin', decimals: 2, category: 'major' },
+  { id: 'DOT/USDT', symbol: 'DOTUSDT', name: 'Polkadot', decimals: 3, category: 'alt' },
+  { id: 'NEAR/USDT', symbol: 'NEARUSDT', name: 'NEAR Protocol', decimals: 3, category: 'alt' },
+  { id: 'ARB/USDT', symbol: 'ARBUSDT', name: 'Arbitrum', decimals: 4, category: 'alt' },
+  { id: 'OP/USDT', symbol: 'OPUSDT', name: 'Optimism', decimals: 4, category: 'alt' },
+  { id: 'UNI/USDT', symbol: 'UNIUSDT', name: 'Uniswap', decimals: 3, category: 'defi' },
+  { id: 'AAVE/USDT', symbol: 'AAVEUSDT', name: 'Aave', decimals: 2, category: 'defi' },
+  { id: 'INJ/USDT', symbol: 'INJUSDT', name: 'Injective', decimals: 3, category: 'defi' },
+  { id: 'APT/USDT', symbol: 'APTUSDT', name: 'Aptos', decimals: 3, category: 'alt' },
+  { id: 'PEPE/USDT', symbol: 'PEPEUSDT', name: 'Pepe', decimals: 8, category: 'meme' },
+  { id: 'SHIB/USDT', symbol: 'SHIBUSDT', name: 'Shiba Inu', decimals: 8, category: 'meme' },
+];
+
+export const PAIR_MAP: Record<string, MarketPairConfig> = MARKET_PAIRS.reduce(
   (acc, item) => {
     acc[item.id] = item;
     return acc;
   },
-  {} as Record<PairId, MarketPairConfig>
+  {} as Record<string, MarketPairConfig>
 );
+
+export function isValidPairId(raw: unknown): raw is PairId {
+  return typeof raw === 'string' && /^[A-Z0-9]{2,14}\/USDT$/.test(raw);
+}
+
+export function getPairConfig(pairId: PairId): MarketPairConfig {
+  const mapped = PAIR_MAP[pairId];
+  if (mapped) return mapped;
+  const base = pairId.replace('/USDT', '').toUpperCase();
+  return {
+    id: `${base}/USDT`,
+    symbol: `${base}USDT`,
+    name: base,
+    decimals: 4,
+    category: 'alt',
+  };
+}
+
+export function inferPriceDecimals(price: number, pairId?: PairId): number {
+  const mapped = pairId ? PAIR_MAP[pairId]?.decimals : undefined;
+  if (mapped !== undefined) return mapped;
+  const abs = Math.abs(price);
+  if (!(abs > 0) || !Number.isFinite(abs)) return 2;
+  if (abs >= 100) return 2;
+  if (abs >= 10) return 3;
+  if (abs >= 1) return 4;
+  if (abs >= 0.01) return 5;
+  if (abs >= 0.0005) return 6;
+  return 8;
+}
 
 export const TIMEFRAMES: { id: Timeframe; label: string; ms: number }[] = [
   { id: '1m', label: '1m', ms: 60_000 },
   { id: '5m', label: '5m', ms: 300_000 },
   { id: '15m', label: '15m', ms: 900_000 },
   { id: '1h', label: '1h', ms: 3_600_000 },
+  { id: '4h', label: '4h', ms: 14_400_000 },
+  { id: '1d', label: '1D', ms: 86_400_000 },
 ];
 
 export const TIMEFRAME_MS: Record<Timeframe, number> = {
@@ -54,6 +93,8 @@ export const TIMEFRAME_MS: Record<Timeframe, number> = {
   '5m': 300_000,
   '15m': 900_000,
   '1h': 3_600_000,
+  '4h': 14_400_000,
+  '1d': 86_400_000,
 };
 
 export const DEFAULT_FEE_RATE = 0.0005; // 0.05% per side
@@ -184,7 +225,7 @@ export function findCandleIndexForTime(
 }
 
 export function formatPrice(price: number, pairId: PairId): string {
-  const decimals = PAIR_MAP[pairId]?.decimals ?? 2;
+  const decimals = inferPriceDecimals(price, pairId);
   return price.toLocaleString('en-US', {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
@@ -222,7 +263,13 @@ export function formatChartTime(
   const d = new Date(timestamp);
   const hh = String(d.getHours()).padStart(2, '0');
   const mm = String(d.getMinutes()).padStart(2, '0');
-  if (timeframe === '1h') {
+  if (timeframe === '1d') {
+    const month = d.toLocaleString('en-US', { month: 'short' });
+    const day = d.getDate();
+    const yr = String(d.getFullYear()).slice(-2);
+    return `${month} ${day} '${yr}`;
+  }
+  if (timeframe === '1h' || timeframe === '4h') {
     const month = d.toLocaleString('en-US', { month: 'short' });
     const day = d.getDate();
     return `${month} ${day} ${hh}:00`;

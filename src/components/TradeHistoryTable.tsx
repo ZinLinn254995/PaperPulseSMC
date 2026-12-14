@@ -5,6 +5,8 @@ import {
   LimitOrder,
   OpenPosition,
   PairId,
+  StrategyId,
+  StrategyLabBenchmarkRow,
 } from '../types/trading';
 import {
   calculateUnrealizedPnl,
@@ -12,9 +14,13 @@ import {
   formatPercent,
   formatPrice,
 } from '../engine/marketEngine';
+import { STRATEGY_CATALOG, STRATEGY_MAP } from '../engine/smcMlEngine';
 import { Translations } from '../i18n/translations';
 
 interface TradeHistoryTableProps {
+  activeStrategyId: StrategyId;
+  labRows: StrategyLabBenchmarkRow[];
+  onSelectStrategyId: (strategyId: StrategyId) => void;
   openPosition: OpenPosition | null;
   limitOrders: LimitOrder[];
   livePrices: Partial<Record<PairId, number>>;
@@ -45,6 +51,10 @@ function getReasonLabel(reason: ClosedTradeReason, t: Translations): string {
   switch (reason) {
     case 'TAKE_PROFIT':
       return t.reasonTp;
+    case 'TRAILING_STOP':
+      return t.reasonTrail;
+    case 'BREAKEVEN':
+      return t.reasonBe;
     case 'STOP_LOSS':
       return t.reasonSl;
     case 'STOP_OUT':
@@ -57,6 +67,9 @@ function getReasonLabel(reason: ClosedTradeReason, t: Translations): string {
 }
 
 export const TradeHistoryTable: React.FC<TradeHistoryTableProps> = ({
+  activeStrategyId,
+  labRows,
+  onSelectStrategyId,
   openPosition,
   limitOrders,
   livePrices,
@@ -67,6 +80,27 @@ export const TradeHistoryTable: React.FC<TradeHistoryTableProps> = ({
   t,
 }) => {
   const [filter, setFilter] = useState<HistoryFilter>('all');
+
+  const activeStrategyName =
+    STRATEGY_MAP[activeStrategyId]?.name ?? STRATEGY_CATALOG[0].name;
+
+  const labRowByStrategy = useMemo(() => {
+    const map = new Map<StrategyId, StrategyLabBenchmarkRow>();
+    for (const row of labRows) {
+      map.set(row.strategyId, row);
+    }
+    return map;
+  }, [labRows]);
+
+  // Display strategies in Strategy Lab's ranked order once available, else catalog order
+  const orderedStrategies = useMemo(() => {
+    if (labRows.length === 0) return STRATEGY_CATALOG;
+    const rankMap = new Map<StrategyId, number>();
+    labRows.forEach((r, idx) => rankMap.set(r.strategyId, idx));
+    return [...STRATEGY_CATALOG].sort(
+      (a, b) => (rankMap.get(a.id) ?? 99) - (rankMap.get(b.id) ?? 99)
+    );
+  }, [labRows]);
 
   const filteredTrades = useMemo(() => {
     if (filter === 'profit') return trades.filter((tr) => tr.pnl > 0);
@@ -93,14 +127,27 @@ export const TradeHistoryTable: React.FC<TradeHistoryTableProps> = ({
   const hasAnyRows = showOpenRow || showLimitRows || filteredTrades.length > 0;
 
   return (
-    <section className="flex flex-col h-[220px] lg:h-[238px] shrink-0 border-t border-slate-800/90 bg-[#0E131E]">
+    <section
+      id="trade-history-section"
+      aria-label="Trade History"
+      className="bg-[#0E1420] border border-slate-800/80 rounded-xl overflow-hidden scroll-mt-20"
+    >
       {/* Header Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-2 border-b border-slate-800/80">
-        <div className="flex items-center gap-3 min-w-0">
-          <h2 className="text-xs font-semibold text-slate-100 whitespace-nowrap">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-5 py-3 border-b border-slate-800/80">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
+          <h2 className="text-sm font-semibold text-slate-100 whitespace-nowrap">
             {t.tradeHistory}
           </h2>
-          <span className="text-xs text-slate-500 font-mono tabular-nums whitespace-nowrap">
+          <span aria-hidden="true" className="text-slate-700">
+            ·
+          </span>
+          <span className="text-xs font-semibold text-sky-400 whitespace-nowrap">
+            {activeStrategyName}
+          </span>
+          <span aria-hidden="true" className="text-slate-700">
+            ·
+          </span>
+          <span className="text-xs text-slate-400 font-mono tabular-nums whitespace-nowrap">
             {openPosition ? `1 ${t.openStatus.toLowerCase()} · ` : ''}
             {limitOrders.length > 0
               ? `${limitOrders.length} ${t.limitOrdersCount} · `
@@ -123,7 +170,7 @@ export const TradeHistoryTable: React.FC<TradeHistoryTableProps> = ({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <div className="flex items-center gap-0.5 p-0.5 bg-[#0B0F17] border border-slate-800 rounded-md">
+          <div className="flex items-center gap-0.5 p-0.5 bg-[#090D16] border border-slate-800 rounded-md">
             {(
               [
                 { id: 'all', label: t.filterAll },
@@ -148,20 +195,66 @@ export const TradeHistoryTable: React.FC<TradeHistoryTableProps> = ({
         </div>
       </div>
 
+      {/* Quick Per-Strategy History Switcher Strip */}
+      <div
+        role="tablist"
+        aria-label="Inspect Strategy Trade History"
+        className="px-4 sm:px-5 py-2 bg-[#0B101B] border-b border-slate-800/80 flex items-center gap-1.5 overflow-x-auto no-scrollbar"
+      >
+        {orderedStrategies.map((st) => {
+          const isSelected = st.id === activeStrategyId;
+          const row = labRowByStrategy.get(st.id);
+          return (
+            <button
+              key={st.id}
+              type="button"
+              role="tab"
+              aria-selected={isSelected}
+              onClick={() => onSelectStrategyId(st.id)}
+              className={`h-8 px-3 flex items-center gap-2 text-xs rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                isSelected
+                  ? 'bg-[#172135] border-emerald-500/45 text-slate-50 font-semibold'
+                  : 'bg-[#090D16] border-slate-800/90 text-slate-400 hover:text-slate-200 hover:border-slate-700 font-medium'
+              }`}
+            >
+              <span>{st.shortName}</span>
+              {row && (
+                <span
+                  className={`font-mono text-[11px] tabular-nums ${
+                    row.totalReturnPct > 0
+                      ? 'text-emerald-400'
+                      : row.totalReturnPct < 0
+                        ? 'text-rose-400'
+                        : 'text-slate-500'
+                  }`}
+                >
+                  {formatPercent(row.totalReturnPct)}
+                </span>
+              )}
+              {row && (
+                <span className="font-mono text-[11px] tabular-nums text-slate-500">
+                  ({row.totalTrades})
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
       {/* Table Content */}
-      <div className="flex-1 overflow-auto">
+      <div className="w-full overflow-x-auto">
         {!hasAnyRows ? (
-          <div className="h-full flex flex-col items-center justify-center px-6 text-center">
+          <div className="py-12 flex flex-col items-center justify-center px-6 text-center">
             <div className="text-xs font-medium text-slate-300">
-              {t.noHistoryTitle}
+              No trades for {activeStrategyName} in this window
             </div>
             <p className="text-xs text-slate-500 mt-1 max-w-md">
-              {t.noHistoryDesc}
+              Select another strategy above or widen the Test Window in the sidebar to see more trades.
             </p>
           </div>
         ) : (
           <table className="w-full text-left border-collapse">
-            <thead className="sticky top-0 z-10 bg-[#0E131E] border-b border-slate-800/80 text-[11px] font-medium text-slate-400">
+            <thead className="bg-[#0B101B] border-b border-slate-800/80 text-[11px] font-medium text-slate-400">
               <tr>
                 <th className="py-2 pl-5 pr-2 font-medium whitespace-nowrap">
                   {t.colId}
@@ -261,7 +354,21 @@ export const TradeHistoryTable: React.FC<TradeHistoryTableProps> = ({
                     {formatPercent(liveOpenStats.pnlPercent)}
                   </td>
                   <td className="py-2.5 pl-2 pr-5 text-right text-slate-400 whitespace-nowrap">
-                    <span className="text-sky-300">{t.autoManaged}</span>
+                    <span
+                      className={
+                        openPosition.trailingActive
+                          ? 'text-emerald-400'
+                          : openPosition.breakevenActive
+                            ? 'text-sky-300'
+                            : 'text-sky-300'
+                      }
+                    >
+                      {openPosition.trailingActive
+                        ? t.reasonTrail
+                        : openPosition.breakevenActive
+                          ? t.reasonBe
+                          : t.autoManaged}
+                    </span>
                     <span className="text-slate-600 mx-1.5">·</span>
                     <span>{formatDateTimeCompact(openPosition.entryTime)}</span>
                   </td>
@@ -400,12 +507,15 @@ export const TradeHistoryTable: React.FC<TradeHistoryTableProps> = ({
                     <td className="py-2.5 pl-2 pr-5 text-right text-slate-400 whitespace-nowrap">
                       <span
                         className={
-                          trade.closedReason === 'TAKE_PROFIT'
+                          trade.closedReason === 'TAKE_PROFIT' ||
+                          trade.closedReason === 'TRAILING_STOP'
                             ? 'text-emerald-400'
-                            : trade.closedReason === 'STOP_LOSS' ||
-                                trade.closedReason === 'STOP_OUT'
-                              ? 'text-rose-400'
-                              : 'text-slate-400'
+                            : trade.closedReason === 'BREAKEVEN'
+                              ? 'text-sky-300'
+                              : trade.closedReason === 'STOP_LOSS' ||
+                                  trade.closedReason === 'STOP_OUT'
+                                ? 'text-rose-400'
+                                : 'text-slate-400'
                         }
                       >
                         {reasonLabel}

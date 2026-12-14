@@ -1,27 +1,27 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   ArrowRight,
-  Eye,
-  EyeOff,
-  FoldVertical,
-  Minus,
-  Plus,
   RefreshCw,
-  RotateCcw,
-  UnfoldVertical,
 } from 'lucide-react';
 import {
   Candle,
   ClosedTrade,
-  FeedStatus,
-  Language,
   LimitOrder,
   OpenPosition,
   PairId,
+  StrategyId,
+  StrategyParams,
   Timeframe,
 } from '../types/trading';
 import {
-  TIMEFRAMES,
+  TIMEFRAME_MS,
   calculateUnrealizedPnl,
   computeEma,
   findCandleIndexForTime,
@@ -31,19 +31,25 @@ import {
   formatPercent,
   formatPrice,
 } from '../engine/marketEngine';
-import { detectSmcOverlay } from '../engine/smcMlEngine';
+import {
+  STRATEGY_MAP,
+  computeStrategyChartOverlay,
+} from '../engine/smcMlEngine';
 import { Translations } from '../i18n/translations';
 
 interface TradingChartProps {
+  marketKey: string;
   pair: PairId;
   timeframe: Timeframe;
-  runningTimeframes: Timeframe[];
-  onChangeTimeframe: (tf: Timeframe) => void;
+  strategyId: StrategyId;
+  strategyParams: StrategyParams;
   candles: Candle[];
   livePrice: number;
-  priceChange24h: number;
-  feedStatus: FeedStatus;
+  showSmc: boolean;
+  showHistory: boolean;
+  showEma: boolean;
   isLoading: boolean;
+  isSwitching: boolean;
   isLoadingMoreHistory: boolean;
   onLoadMoreHistory: () => void;
   errorMessage: string | null;
@@ -55,8 +61,6 @@ interface TradingChartProps {
   selectedTradeId: string | null;
   focusRequest: { trade: ClosedTrade; seq: number } | null;
   onSelectTrade: (tradeId: string | null) => void;
-  language: Language;
-  onToggleLanguage: () => void;
   t: Translations;
 }
 
@@ -121,15 +125,18 @@ function computeNicePriceTicks(
 }
 
 export const TradingChart: React.FC<TradingChartProps> = ({
+  marketKey,
   pair,
   timeframe,
-  runningTimeframes,
-  onChangeTimeframe,
+  strategyId,
+  strategyParams,
   candles,
   livePrice,
-  priceChange24h,
-  feedStatus,
+  showSmc,
+  showHistory,
+  showEma,
   isLoading,
+  isSwitching,
   isLoadingMoreHistory,
   onLoadMoreHistory,
   errorMessage,
@@ -141,20 +148,16 @@ export const TradingChart: React.FC<TradingChartProps> = ({
   selectedTradeId,
   focusRequest,
   onSelectTrade,
-  language,
-  onToggleLanguage,
   t,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const [size, setSize] = useState({ width: 900, height: 480 });
+  const [viewportMarketKey, setViewportMarketKey] = useState<string>(marketKey);
   const [barSpacing, setBarSpacing] = useState<number>(DEFAULT_BAR_SPACING);
   const [rightOffset, setRightOffset] = useState<number>(DEFAULT_RIGHT_OFFSET);
   const [manualYRange, setManualYRange] = useState<YRange | null>(null);
-  const [showHistory, setShowHistory] = useState(true);
-  const [showEma, setShowEma] = useState(true);
-  const [showSmc, setShowSmc] = useState(true);
 
   const [pointer, setPointer] = useState<{ x: number; y: number } | null>(null);
   const [hoveredCandle, setHoveredCandle] = useState<Candle | null>(null);
@@ -164,6 +167,18 @@ export const TradingChart: React.FC<TradingChartProps> = ({
   );
   const [hoveredAxis, setHoveredAxis] = useState<'none' | 'y' | 'x'>('none');
   const [cursorStyle, setCursorStyle] = useState<string>('crosshair');
+
+  // Synchronously reset viewport scale & hover state in the exact same render as a marketKey swap
+  // so the canvas NEVER renders a single frame with stale Y-axis bounds from another coin pair.
+  if (viewportMarketKey !== marketKey) {
+    setViewportMarketKey(marketKey);
+    setBarSpacing(DEFAULT_BAR_SPACING);
+    setRightOffset(DEFAULT_RIGHT_OFFSET);
+    setManualYRange(null);
+    setHoveredCandle(null);
+    setHoveredTrade(null);
+    setSelectedLimitOrderId(null);
+  }
 
   const barSpacingRef = useRef(barSpacing);
   barSpacingRef.current = barSpacing;
@@ -261,13 +276,8 @@ export const TradingChart: React.FC<TradingChartProps> = ({
 
   useEffect(() => {
     stopInertia();
-    setBarSpacing(DEFAULT_BAR_SPACING);
-    setRightOffset(DEFAULT_RIGHT_OFFSET);
-    setManualYRange(null);
-    setHoveredTrade(null);
-    setSelectedLimitOrderId(null);
     prevLastCandleTimeRef.current = null;
-  }, [pair, timeframe, stopInertia]);
+  }, [marketKey, stopInertia]);
 
   useEffect(() => {
     if (candles.length === 0) return;
@@ -283,7 +293,8 @@ export const TradingChart: React.FC<TradingChartProps> = ({
   }, [candles]);
 
   useEffect(() => {
-    if (candles.length === 0 || isLoading || isLoadingMoreHistory) return;
+    if (candles.length === 0 || isLoading || isSwitching || isLoadingMoreHistory)
+      return;
     const plotW = Math.max(100, size.width - RIGHT_AXIS_WIDTH);
     const visibleSlots = plotW / barSpacing;
     const lastIdx = candles.length - 1;
@@ -298,6 +309,7 @@ export const TradingChart: React.FC<TradingChartProps> = ({
     barSpacing,
     size.width,
     isLoading,
+    isSwitching,
     isLoadingMoreHistory,
     onLoadMoreHistory,
   ]);
@@ -340,7 +352,6 @@ export const TradingChart: React.FC<TradingChartProps> = ({
     const lastIdx = list.length - 1;
     const desiredOffset = visibleSlots * 0.5 - (lastIdx - midIndex);
 
-    setShowHistory(true);
     setManualYRange(null);
     setRightOffset(clampRightOffset(desiredOffset, barSpacingRef.current));
   }, [focusRequest, pair, candles.length, clampRightOffset, stopInertia]);
@@ -438,16 +449,25 @@ export const TradingChart: React.FC<TradingChartProps> = ({
   );
 
   const ema20 = useMemo(() => computeEma(candles, 20), [candles]);
-  const smcOverlay = useMemo(
-    () => (showSmc ? detectSmcOverlay(candles) : null),
-    [showSmc, candles]
-  );
 
   const latestCandle = candles[candles.length - 1] ?? null;
+  const smcCacheKey =
+    candles.length > 0 && latestCandle
+      ? `${marketKey}:${candles.length}:${candles[0].time}:${latestCandle.time}:${latestCandle.high}:${latestCandle.low}:${latestCandle.close}`
+      : '';
+  const strategyOverlay = useMemo(
+    () =>
+      showSmc && candles.length > 0
+        ? computeStrategyChartOverlay(candles, strategyId, strategyParams)
+        : null,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [showSmc, strategyId, strategyParams.adxMin, smcCacheKey]
+  );
+
   const currentPrice = livePrice > 0 ? livePrice : (latestCandle?.close ?? 0);
 
-  // Main Canvas Render Effect
-  useEffect(() => {
+  // Main Canvas Render Effect (useLayoutEffect ensures pixel-accurate paint on the exact same frame as DOM updates)
+  useLayoutEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || candles.length === 0) return;
 
@@ -608,7 +628,8 @@ export const TradingChart: React.FC<TradingChartProps> = ({
     }
 
     // Vertical Grid & Bottom Time Axis
-    const minLabelGapPx = timeframe === '1h' ? 116 : 90;
+    const isLongTf = timeframe === '1h' || timeframe === '4h' || timeframe === '1d';
+    const minLabelGapPx = isLongTf ? 116 : 90;
     const rawStride = Math.max(1, Math.ceil(minLabelGapPx / barSpacing));
     const niceStrides = [1, 2, 5, 10, 15, 20, 30, 60, 120, 240, 480, 720, 1440];
     const candleStride =
@@ -617,12 +638,12 @@ export const TradingChart: React.FC<TradingChartProps> = ({
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
+    const tfMinutes = Math.max(1, Math.round(TIMEFRAME_MS[timeframe] / 60_000));
+
     for (let i = firstVisibleIdx; i <= lastVisibleIdx; i++) {
       const c = candles[i];
       if (!c) continue;
       const bucketIdx = Math.round(c.time / 60_000);
-      const tfMinutes =
-        timeframe === '1m' ? 1 : timeframe === '5m' ? 5 : timeframe === '15m' ? 15 : 60;
       if (Math.round(bucketIdx / tfMinutes) % candleStride !== 0) continue;
 
       const x = Math.round(indexToX(i)) + 0.5;
@@ -647,7 +668,7 @@ export const TradingChart: React.FC<TradingChartProps> = ({
     ctx.rect(0, 0, plotW, plotH);
     ctx.clip();
 
-    // 1b. Subtle Auto-Trade Start Date vertical hairline
+    // 1b. Subtle Start Date vertical hairline
     if (autoStartTime !== null) {
       const startIdx = findCandleIndexForTime(candles, autoStartTime);
       if (startIdx >= 0) {
@@ -664,7 +685,7 @@ export const TradingChart: React.FC<TradingChartProps> = ({
           ctx.setLineDash([]);
 
           ctx.font = '600 9.5px "IBM Plex Mono", monospace';
-          const label = 'AUTO START';
+          const label = 'Start';
           const tw = ctx.measureText(label).width + 10;
           const tx = clamp(sx - tw / 2, 4, plotW - tw - 4);
           ctx.fillStyle = 'rgba(14, 19, 30, 0.9)';
@@ -698,144 +719,437 @@ export const TradingChart: React.FC<TradingChartProps> = ({
       }
     }
 
-    // 2b. Smart Money Concepts (SMC) Overlay
-    if (showSmc && smcOverlay) {
-      for (const ob of smcOverlay.orderBlocks) {
-        const idx = findCandleIndexForTime(candles, ob.startTime);
-        if (idx === -1) continue;
-        const startX = Math.max(0, indexToX(idx));
-        if (startX > plotW) continue;
-        const topY = priceToY(ob.high);
-        const botY = priceToY(ob.low);
-        const rectH = Math.max(3, botY - topY);
-        if (botY < 0 || topY > plotH) continue;
+    // 2b. Strategy-Specific Chart Analysis Overlay
+    if (showSmc && strategyOverlay) {
+      const activeSmc = strategyOverlay.smc;
+      const isAdaptive = strategyOverlay.strategyId === 'regime_adaptive';
+      const isAdaptiveTrending =
+        isAdaptive && strategyOverlay.currentRegime === 'TRENDING';
+      const isAdaptiveRanging =
+        isAdaptive && strategyOverlay.currentRegime === 'RANGING';
 
-        const isBull = ob.direction === 'BULLISH';
+      const drawCurve = (
+        series: number[],
+        strokeStyle: string,
+        lineWidth = 1.25,
+        dash: number[] = [],
+        rightLabel?: string
+      ) => {
+        if (series.length !== candles.length) return;
         ctx.save();
-        ctx.fillStyle = isBull
-          ? 'rgba(16, 185, 129, 0.11)'
-          : 'rgba(244, 63, 94, 0.11)';
-        ctx.fillRect(startX, topY, plotW - startX, rectH);
-
-        ctx.strokeStyle = isBull
-          ? 'rgba(16, 185, 129, 0.34)'
-          : 'rgba(244, 63, 94, 0.34)';
-        ctx.lineWidth = 1;
         ctx.beginPath();
-        ctx.moveTo(startX, Math.round(topY) + 0.5);
-        ctx.lineTo(plotW, Math.round(topY) + 0.5);
-        ctx.moveTo(startX, Math.round(botY) + 0.5);
-        ctx.lineTo(plotW, Math.round(botY) + 0.5);
-        ctx.stroke();
-
-        ctx.font = '600 9.5px "IBM Plex Mono", monospace';
-        ctx.fillStyle = isBull
-          ? 'rgba(52, 211, 153, 0.85)'
-          : 'rgba(251, 113, 133, 0.85)';
-        ctx.textAlign = 'right';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(
-          isBull ? 'Bull OB' : 'Bear OB',
-          plotW - 8,
-          topY + rectH / 2
-        );
-        ctx.restore();
-      }
-
-      for (const fvg of smcOverlay.fairValueGaps) {
-        const idx = findCandleIndexForTime(candles, fvg.startTime);
-        if (idx === -1) continue;
-        const startX = Math.max(0, indexToX(idx));
-        if (startX > plotW) continue;
-        const topY = priceToY(fvg.high);
-        const botY = priceToY(fvg.low);
-        const rectH = Math.max(2, botY - topY);
-        if (botY < 0 || topY > plotH) continue;
-
-        const isBull = fvg.direction === 'BULLISH';
-        ctx.save();
-        ctx.fillStyle = isBull
-          ? 'rgba(56, 189, 248, 0.085)'
-          : 'rgba(251, 191, 36, 0.085)';
-        ctx.fillRect(startX, topY, plotW - startX, rectH);
-
-        ctx.font = '600 9px "IBM Plex Mono", monospace';
-        ctx.fillStyle = isBull
-          ? 'rgba(56, 189, 248, 0.78)'
-          : 'rgba(251, 191, 36, 0.78)';
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        if (plotW - startX > 42) {
-          ctx.fillText('FVG', startX + 5, topY + rectH / 2);
+        ctx.setLineDash(dash);
+        let started = false;
+        let lastX = 0;
+        let lastY = 0;
+        for (let i = firstVisibleIdx; i <= lastVisibleIdx; i++) {
+          const val = series[i];
+          if (!(val > 0) || !Number.isFinite(val)) continue;
+          const x = indexToX(i);
+          const y = priceToY(val);
+          if (!started) {
+            ctx.moveTo(x, y);
+            started = true;
+          } else {
+            ctx.lineTo(x, y);
+          }
+          lastX = x;
+          lastY = y;
+        }
+        if (started) {
+          ctx.strokeStyle = strokeStyle;
+          ctx.lineWidth = lineWidth;
+          ctx.stroke();
+          ctx.setLineDash([]);
+          if (rightLabel && lastY > 12 && lastY < plotH - 12) {
+            ctx.font = '600 9px "IBM Plex Mono", monospace';
+            ctx.fillStyle = strokeStyle;
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            const lx = Math.min(plotW - 52, lastX + 6);
+            ctx.fillText(rightLabel, Math.max(6, lx), lastY);
+          }
         }
         ctx.restore();
-      }
+      };
 
-      for (const ev of smcOverlay.structureEvents) {
-        const idx1 = findCandleIndexForTime(candles, ev.fromTime);
-        const idx2 = findCandleIndexForTime(candles, ev.toTime);
-        if (idx1 === -1 || idx2 === -1) continue;
-        const x1 = indexToX(idx1);
-        const x2 = indexToX(idx2);
-        if (x2 < 0 || x1 > plotW) continue;
-        const y = Math.round(priceToY(ev.price)) + 0.5;
-        if (y < 6 || y > plotH - 6) continue;
-
-        const isBull = ev.direction === 'BULLISH';
-        const color =
-          ev.type === 'CHOCH'
-            ? isBull
-              ? 'rgba(56, 189, 248, 0.85)'
-              : 'rgba(251, 146, 60, 0.85)'
-            : isBull
-              ? 'rgba(52, 211, 153, 0.78)'
-              : 'rgba(248, 113, 113, 0.78)';
-
+      const drawBandFill = (
+        upper: number[],
+        lower: number[],
+        fillStyle: string
+      ) => {
+        if (upper.length !== candles.length || lower.length !== candles.length) {
+          return;
+        }
+        const ptsUpper: Array<[number, number]> = [];
+        const ptsLower: Array<[number, number]> = [];
+        for (let i = firstVisibleIdx; i <= lastVisibleIdx; i++) {
+          const u = upper[i];
+          const l = lower[i];
+          if (!(u > 0) || !(l > 0)) continue;
+          const x = indexToX(i);
+          ptsUpper.push([x, priceToY(u)]);
+          ptsLower.push([x, priceToY(l)]);
+        }
+        if (ptsUpper.length < 2) return;
         ctx.save();
         ctx.beginPath();
-        ctx.setLineDash([3, 3]);
-        ctx.moveTo(Math.max(0, x1), y);
-        ctx.lineTo(Math.min(plotW, x2), y);
-        ctx.strokeStyle = color;
-        ctx.lineWidth = 1.1;
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        const midX = clamp(
-          (Math.max(0, x1) + Math.min(plotW, x2)) / 2,
-          24,
-          plotW - 24
-        );
-        ctx.font = '600 9px "IBM Plex Mono", monospace';
-        ctx.fillStyle = color;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = isBull ? 'bottom' : 'top';
-        ctx.fillText(
-          ev.type === 'CHOCH' ? 'CHoCH' : 'BOS',
-          midX,
-          isBull ? y - 3 : y + 3
-        );
+        ctx.moveTo(ptsUpper[0][0], ptsUpper[0][1]);
+        for (let i = 1; i < ptsUpper.length; i++) {
+          ctx.lineTo(ptsUpper[i][0], ptsUpper[i][1]);
+        }
+        for (let i = ptsLower.length - 1; i >= 0; i--) {
+          ctx.lineTo(ptsLower[i][0], ptsLower[i][1]);
+        }
+        ctx.closePath();
+        ctx.fillStyle = fillStyle;
+        ctx.fill();
         ctx.restore();
+      };
+
+      // --- A. Regime-Adaptive bottom regime strip (3px visual band) ---
+      if (isAdaptive && strategyOverlay.adx.length === candles.length) {
+        const segW = Math.max(1.5, barSpacing);
+        for (let i = firstVisibleIdx; i <= lastVisibleIdx; i++) {
+          const x = indexToX(i);
+          const trendingBar =
+            strategyOverlay.adx[i] >= strategyOverlay.adxThreshold;
+          ctx.fillStyle = trendingBar
+            ? 'rgba(56, 189, 248, 0.55)'
+            : 'rgba(167, 139, 250, 0.5)';
+          ctx.fillRect(x - segW / 2, plotH - 3, segW + 0.5, 3);
+        }
       }
 
-      for (const sw of smcOverlay.liquiditySweeps) {
-        const idx = findCandleIndexForTime(candles, sw.time);
-        if (idx === -1) continue;
-        const sx = indexToX(idx);
-        if (sx < 0 || sx > plotW) continue;
-        const sy = priceToY(sw.price);
-        if (sy < 10 || sy > plotH - 10) continue;
+      // --- B. Trend Momentum Breakout: 20-bar Donchian Channel + EMA 20/50 Ribbon ---
+      if (strategyOverlay.strategyId === 'trend_breakout') {
+        drawBandFill(
+          strategyOverlay.donchianHigh,
+          strategyOverlay.donchianLow,
+          'rgba(56, 189, 248, 0.045)'
+        );
+        drawCurve(
+          strategyOverlay.donchianHigh,
+          'rgba(52, 211, 153, 0.72)',
+          1.2,
+          [4, 3],
+          'DC High'
+        );
+        drawCurve(
+          strategyOverlay.donchianLow,
+          'rgba(251, 113, 133, 0.72)',
+          1.2,
+          [4, 3],
+          'DC Low'
+        );
 
-        const isSsl = sw.side === 'SSL';
-        ctx.save();
-        ctx.fillStyle = isSsl
-          ? 'rgba(52, 211, 153, 0.9)'
-          : 'rgba(248, 113, 113, 0.9)';
-        ctx.font = '700 9px "IBM Plex Mono", monospace';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = isSsl ? 'top' : 'bottom';
-        ctx.fillText(isSsl ? '▲ SSL' : '▼ BSL', sx, isSsl ? sy + 5 : sy - 5);
-        ctx.restore();
+        // Directional EMA 20 / EMA 50 ribbon fill
+        if (
+          strategyOverlay.ema20.length === candles.length &&
+          strategyOverlay.ema50.length === candles.length
+        ) {
+          for (let i = firstVisibleIdx; i < lastVisibleIdx; i++) {
+            const e20a = strategyOverlay.ema20[i];
+            const e50a = strategyOverlay.ema50[i];
+            const e20b = strategyOverlay.ema20[i + 1];
+            const e50b = strategyOverlay.ema50[i + 1];
+            if (!(e20a > 0) || !(e50a > 0) || !(e20b > 0) || !(e50b > 0)) continue;
+            const x1 = indexToX(i);
+            const x2 = indexToX(i + 1);
+            const bull = (e20a + e20b) >= (e50a + e50b);
+            ctx.beginPath();
+            ctx.moveTo(x1, priceToY(e20a));
+            ctx.lineTo(x2, priceToY(e20b));
+            ctx.lineTo(x2, priceToY(e50b));
+            ctx.lineTo(x1, priceToY(e50a));
+            ctx.closePath();
+            ctx.fillStyle = bull
+              ? 'rgba(16, 185, 129, 0.09)'
+              : 'rgba(244, 63, 94, 0.09)';
+            ctx.fill();
+          }
+        }
+        drawCurve(
+          strategyOverlay.ema50,
+          'rgba(56, 189, 248, 0.82)',
+          1.5,
+          [],
+          'EMA 50'
+        );
+        if (!showEma) {
+          drawCurve(
+            strategyOverlay.ema20,
+            'rgba(245, 158, 11, 0.78)',
+            1.35,
+            [],
+            'EMA 20'
+          );
+        }
+      }
+
+      // --- C. Range Mean Reversion & Adaptive Range Mode: Bollinger Bands (20, 2σ) ---
+      if (
+        strategyOverlay.strategyId === 'mean_reversion' ||
+        isAdaptiveRanging ||
+        isAdaptiveTrending
+      ) {
+        const faint = isAdaptiveTrending;
+        drawBandFill(
+          strategyOverlay.bbUpper,
+          strategyOverlay.bbLower,
+          faint ? 'rgba(167, 139, 250, 0.025)' : 'rgba(167, 139, 250, 0.07)'
+        );
+        drawCurve(
+          strategyOverlay.bbUpper,
+          faint ? 'rgba(251, 113, 133, 0.25)' : 'rgba(251, 113, 133, 0.72)',
+          faint ? 1 : 1.3,
+          faint ? [3, 4] : [],
+          faint ? undefined : 'BB Upper'
+        );
+        drawCurve(
+          strategyOverlay.bbMid,
+          faint ? 'rgba(148, 163, 184, 0.22)' : 'rgba(167, 139, 250, 0.72)',
+          1.15,
+          [4, 4],
+          faint ? undefined : 'Mean'
+        );
+        drawCurve(
+          strategyOverlay.bbLower,
+          faint ? 'rgba(52, 211, 153, 0.25)' : 'rgba(52, 211, 153, 0.72)',
+          faint ? 1 : 1.3,
+          faint ? [3, 4] : [],
+          faint ? undefined : 'BB Lower'
+        );
+      }
+
+      // --- D. HTF Trend Guide EMA 50 for SMC+ML & Adaptive Trending ---
+      if (
+        strategyOverlay.strategyId === 'smc_ml_v2' ||
+        isAdaptiveTrending
+      ) {
+        drawCurve(
+          strategyOverlay.ema50,
+          'rgba(129, 140, 248, 0.72)',
+          1.35,
+          [5, 4],
+          'EMA 50'
+        );
+      }
+
+      // --- E. SMC Zones, Structure, Equilibrium & Sweeps ---
+      const drawFullSmc =
+        activeSmc &&
+        (strategyOverlay.strategyId === 'smc_ml_v2' ||
+          strategyOverlay.strategyId === 'smc_sniper' ||
+          isAdaptiveTrending);
+
+      if (drawFullSmc && activeSmc) {
+        // Subtle Equilibrium 50% horizontal guide (Discount vs Premium boundary)
+        if (activeSmc.equilibrium > 0) {
+          const eqY = Math.round(priceToY(activeSmc.equilibrium)) + 0.5;
+          if (eqY > 14 && eqY < plotH - 14) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.setLineDash([2, 4]);
+            ctx.moveTo(0, eqY);
+            ctx.lineTo(plotW, eqY);
+            ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.font = '600 9px "IBM Plex Mono", monospace';
+            ctx.fillStyle = 'rgba(148, 163, 184, 0.65)';
+            ctx.textAlign = 'right';
+            ctx.textBaseline = 'bottom';
+            ctx.fillText('EQ 50%', plotW - 8, eqY - 3);
+            ctx.restore();
+          }
+        }
+
+        for (const ob of activeSmc.orderBlocks) {
+          const idx = findCandleIndexForTime(candles, ob.startTime);
+          if (idx === -1) continue;
+          const startX = Math.max(0, indexToX(idx));
+          if (startX > plotW) continue;
+          const topY = priceToY(ob.high);
+          const botY = priceToY(ob.low);
+          const rectH = Math.max(3, botY - topY);
+          if (botY < 0 || topY > plotH) continue;
+
+          const isBull = ob.direction === 'BULLISH';
+          ctx.save();
+          ctx.fillStyle = isBull
+            ? 'rgba(16, 185, 129, 0.11)'
+            : 'rgba(244, 63, 94, 0.11)';
+          ctx.fillRect(startX, topY, plotW - startX, rectH);
+
+          ctx.strokeStyle = isBull
+            ? 'rgba(16, 185, 129, 0.34)'
+            : 'rgba(244, 63, 94, 0.34)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(startX, Math.round(topY) + 0.5);
+          ctx.lineTo(plotW, Math.round(topY) + 0.5);
+          ctx.moveTo(startX, Math.round(botY) + 0.5);
+          ctx.lineTo(plotW, Math.round(botY) + 0.5);
+          ctx.stroke();
+
+          ctx.font = '600 9.5px "IBM Plex Mono", monospace';
+          ctx.fillStyle = isBull
+            ? 'rgba(52, 211, 153, 0.85)'
+            : 'rgba(251, 113, 133, 0.85)';
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(
+            isBull ? 'Bull OB' : 'Bear OB',
+            plotW - 8,
+            topY + rectH / 2
+          );
+          ctx.restore();
+        }
+
+        for (const fvg of activeSmc.fairValueGaps) {
+          const idx = findCandleIndexForTime(candles, fvg.startTime);
+          if (idx === -1) continue;
+          const startX = Math.max(0, indexToX(idx));
+          if (startX > plotW) continue;
+          const topY = priceToY(fvg.high);
+          const botY = priceToY(fvg.low);
+          const rectH = Math.max(2, botY - topY);
+          if (botY < 0 || topY > plotH) continue;
+
+          const isBull = fvg.direction === 'BULLISH';
+          ctx.save();
+          ctx.fillStyle = isBull
+            ? 'rgba(56, 189, 248, 0.085)'
+            : 'rgba(251, 191, 36, 0.085)';
+          ctx.fillRect(startX, topY, plotW - startX, rectH);
+
+          ctx.font = '600 9px "IBM Plex Mono", monospace';
+          ctx.fillStyle = isBull
+            ? 'rgba(56, 189, 248, 0.78)'
+            : 'rgba(251, 191, 36, 0.78)';
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          if (plotW - startX > 42) {
+            ctx.fillText('FVG', startX + 5, topY + rectH / 2);
+          }
+          ctx.restore();
+        }
+
+        for (const ev of activeSmc.structureEvents) {
+          // In SMC Sniper mode, focus structure lines on CHoCH reversals + latest BOS
+          if (
+            strategyOverlay.strategyId === 'smc_sniper' &&
+            ev.type !== 'CHOCH'
+          ) {
+            continue;
+          }
+          const idx1 = findCandleIndexForTime(candles, ev.fromTime);
+          const idx2 = findCandleIndexForTime(candles, ev.toTime);
+          if (idx1 === -1 || idx2 === -1) continue;
+          const x1 = indexToX(idx1);
+          const x2 = indexToX(idx2);
+          if (x2 < 0 || x1 > plotW) continue;
+          const y = Math.round(priceToY(ev.price)) + 0.5;
+          if (y < 6 || y > plotH - 6) continue;
+
+          const isBull = ev.direction === 'BULLISH';
+          const color =
+            ev.type === 'CHOCH'
+              ? isBull
+                ? 'rgba(56, 189, 248, 0.85)'
+                : 'rgba(251, 146, 60, 0.85)'
+              : isBull
+                ? 'rgba(52, 211, 153, 0.78)'
+                : 'rgba(248, 113, 113, 0.78)';
+
+          ctx.save();
+          ctx.beginPath();
+          ctx.setLineDash([3, 3]);
+          ctx.moveTo(Math.max(0, x1), y);
+          ctx.lineTo(Math.min(plotW, x2), y);
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1.1;
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          const midX = clamp(
+            (Math.max(0, x1) + Math.min(plotW, x2)) / 2,
+            24,
+            plotW - 24
+          );
+          ctx.font = '600 9px "IBM Plex Mono", monospace';
+          ctx.fillStyle = color;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = isBull ? 'bottom' : 'top';
+          ctx.fillText(
+            ev.type === 'CHOCH' ? 'CHoCH' : 'BOS',
+            midX,
+            isBull ? y - 3 : y + 3
+          );
+          ctx.restore();
+        }
+      }
+
+      // Liquidity Sweeps (Shown for SMC+ML, emphasized with extended sweep rays in Sniper, and subtle in Mean Reversion/Adaptive)
+      if (activeSmc && strategyOverlay.strategyId !== 'trend_breakout') {
+        const isSniper = strategyOverlay.strategyId === 'smc_sniper';
+        for (const sw of activeSmc.liquiditySweeps) {
+          const idx = findCandleIndexForTime(candles, sw.time);
+          if (idx === -1) continue;
+          const sx = indexToX(idx);
+          if (sx < 0 || sx > plotW) continue;
+          const sy = priceToY(sw.price);
+          if (sy < 10 || sy > plotH - 10) continue;
+
+          const isSsl = sw.side === 'SSL';
+          ctx.save();
+          if (isSniper) {
+            // Extended horizontal liquidity sweep ray for Sniper stop-hunt visibility
+            const ry = Math.round(sy) + 0.5;
+            ctx.beginPath();
+            ctx.setLineDash([2, 3]);
+            ctx.moveTo(sx, ry);
+            ctx.lineTo(Math.min(plotW, sx + 140), ry);
+            ctx.strokeStyle = isSsl
+              ? 'rgba(52, 211, 153, 0.52)'
+              : 'rgba(248, 113, 113, 0.52)';
+            ctx.lineWidth = 1.1;
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
+          ctx.fillStyle = isSsl
+            ? 'rgba(52, 211, 153, 0.92)'
+            : 'rgba(248, 113, 113, 0.92)';
+          ctx.font = isSniper
+            ? '700 9.5px "IBM Plex Mono", monospace'
+            : '700 9px "IBM Plex Mono", monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = isSsl ? 'top' : 'bottom';
+          ctx.fillText(isSsl ? '▲ SSL' : '▼ BSL', sx, isSsl ? sy + 5 : sy - 5);
+          ctx.restore();
+        }
+      }
+
+      // --- F. Strategy-Specific Signal Markers (Breakout ▲BRK/▼BRK, Mean Reversion ▲OS/▼OB) ---
+      if (strategyOverlay.markers.length > 0) {
+        for (const mk of strategyOverlay.markers) {
+          const mx = indexToX(mk.index);
+          if (mx < 8 || mx > plotW - 8) continue;
+          const my = priceToY(mk.price);
+          if (my < 14 || my > plotH - 14) continue;
+          const isBull = mk.side === 'BULL';
+          ctx.save();
+          ctx.font = '700 9.5px "IBM Plex Mono", monospace';
+          ctx.fillStyle = isBull
+            ? 'rgba(52, 211, 153, 0.95)'
+            : 'rgba(251, 113, 133, 0.95)';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = isBull ? 'top' : 'bottom';
+          ctx.fillText(mk.label, mx, isBull ? my + 6 : my - 6);
+          ctx.restore();
+        }
       }
     }
 
@@ -1268,7 +1582,7 @@ export const TradingChart: React.FC<TradingChartProps> = ({
 
       drawLimitLine(
         order.limitPrice,
-        `${isLong ? 'AUTO LIMIT ▲' : 'AUTO LIMIT ▼'}${
+        `${isLong ? 'LIMIT ▲' : 'LIMIT ▼'}${
           hasBrackets && !isExpanded ? ' · TP/SL' : ''
         }`,
         isExpanded ? '#F59E0B' : 'rgba(245, 158, 11, 0.85)',
@@ -1471,7 +1785,7 @@ export const TradingChart: React.FC<TradingChartProps> = ({
         const c = candles[hoverIdx];
         const snapX = indexToX(hoverIdx);
         const timeStr = formatChartTime(c.time, timeframe);
-        const tw = timeframe === '1h' ? 88 : 56;
+        const tw = isLongTf ? 92 : 56;
         const tx = clamp(snapX - tw / 2, 2, plotW - tw - 2);
         ctx.fillStyle = '#1E293B';
         ctx.fillRect(tx, plotH + 4, tw, BOTTOM_AXIS_HEIGHT - 8);
@@ -1494,7 +1808,7 @@ export const TradingChart: React.FC<TradingChartProps> = ({
     showEma,
     showSmc,
     ema20,
-    smcOverlay,
+    strategyOverlay,
     activePairPosition,
     pairLimitOrders,
     pairClosedTrades,
@@ -1921,31 +2235,6 @@ export const TradingChart: React.FC<TradingChartProps> = ({
     }
   };
 
-  const zoomByFactor = (factor: number) => {
-    stopInertia();
-    const plotW = Math.max(100, size.width - RIGHT_AXIS_WIDTH);
-    const oldSpacing = barSpacingRef.current;
-    const newSpacing = clamp(
-      oldSpacing * factor,
-      MIN_BAR_SPACING,
-      MAX_BAR_SPACING
-    );
-    const anchorX = plotW * 0.65;
-    const distFromLast = (plotW - anchorX) / oldSpacing - rightOffsetRef.current;
-    const newOffset = clampRightOffset(
-      (plotW - anchorX) / newSpacing - distFromLast,
-      newSpacing
-    );
-    setBarSpacing(newSpacing);
-    setRightOffset(newOffset);
-  };
-
-  const zoomVerticalByFactor = (factor: number) => {
-    stopInertia();
-    const curRange = manualYRangeRef.current ?? renderedYRangeRef.current;
-    applyVerticalZoom(curRange, factor);
-  };
-
   const resetFullView = () => {
     stopInertia();
     setManualYRange(null);
@@ -1958,211 +2247,11 @@ export const TradingChart: React.FC<TradingChartProps> = ({
     ? displayCandle.close >= displayCandle.open
     : true;
 
-  const feedLabel =
-    feedStatus === 'live'
-      ? t.liveFeed
-      : feedStatus === 'polling'
-        ? t.pollingFeed
-        : t.connectingFeed;
-
   const isAutoY = manualYRange === null;
   const isPannedAwayFromLive = rightOffset < -3 || rightOffset > 26 || !isAutoY;
 
   return (
     <div className="flex flex-col flex-1 min-h-0 bg-[#0B0F17]">
-      {/* Chart Sub-Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2 border-b border-slate-800/80 bg-[#0E131E]">
-        {/* Left: Live Price, 24h Change, Real Feed Status & OHLC */}
-        <div className="flex items-center gap-4 min-w-0">
-          <div className="flex items-baseline gap-2.5 shrink-0">
-            <span className="font-mono text-lg font-semibold tracking-tight text-slate-50 tabular-nums">
-              {currentPrice > 0 ? formatPrice(currentPrice, pair) : '—'}
-            </span>
-            {currentPrice > 0 && (
-              <span
-                className={`font-mono text-xs font-medium tabular-nums ${
-                  priceChange24h >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                }`}
-              >
-                {priceChange24h >= 0 ? '▲' : '▼'} {formatPercent(priceChange24h)}
-              </span>
-            )}
-            <span className="flex items-center gap-1.5 text-[11px] font-medium text-slate-400 whitespace-nowrap">
-              <span
-                aria-hidden="true"
-                className={`w-1.5 h-1.5 rounded-full ${
-                  feedStatus === 'live'
-                    ? 'bg-emerald-400'
-                    : feedStatus === 'polling'
-                      ? 'bg-amber-400'
-                      : feedStatus === 'error'
-                        ? 'bg-rose-500'
-                        : 'bg-slate-500'
-                }`}
-              />
-              <span>{feedLabel}</span>
-            </span>
-          </div>
-
-          {displayCandle && (
-            <div className="hidden xl:flex items-center gap-3 text-xs font-mono tabular-nums text-slate-400 border-l border-slate-800 pl-4">
-              <span>
-                O{' '}
-                <span className={displayCandleUp ? 'text-emerald-400' : 'text-rose-400'}>
-                  {formatPrice(displayCandle.open, pair)}
-                </span>
-              </span>
-              <span>
-                H{' '}
-                <span className={displayCandleUp ? 'text-emerald-400' : 'text-rose-400'}>
-                  {formatPrice(displayCandle.high, pair)}
-                </span>
-              </span>
-              <span>
-                L{' '}
-                <span className={displayCandleUp ? 'text-emerald-400' : 'text-rose-400'}>
-                  {formatPrice(displayCandle.low, pair)}
-                </span>
-              </span>
-              <span>
-                C{' '}
-                <span className={displayCandleUp ? 'text-emerald-400' : 'text-rose-400'}>
-                  {formatPrice(displayCandle.close, pair)}
-                </span>
-              </span>
-            </div>
-          )}
-        </div>
-
-        {/* Right: Timeframe Selector, Overlays, Zoom, Language */}
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="flex items-center bg-[#151D2B] border border-slate-800 rounded-md p-0.5">
-            {TIMEFRAMES.map((tf) => {
-              const isTfRunning = runningTimeframes.includes(tf.id);
-              return (
-                <button
-                  key={tf.id}
-                  type="button"
-                  onClick={() => onChangeTimeframe(tf.id)}
-                  className={`flex items-center gap-1 px-2 py-1 text-xs font-mono font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    timeframe === tf.id
-                      ? 'bg-slate-700/90 text-white'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <span>{tf.label}</span>
-                  {isTfRunning && (
-                    <span
-                      aria-hidden="true"
-                      className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"
-                    />
-                  )}
-                </button>
-              );
-            })}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setShowSmc((v) => !v)}
-            className={`flex items-center px-2.5 py-1.5 text-xs font-mono font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              showSmc
-                ? 'bg-[#151D2B] border-sky-500/45 text-sky-300'
-                : 'bg-transparent border-slate-800 text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            {t.smcLabel}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowHistory((v) => !v)}
-            className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              showHistory
-                ? 'bg-[#151D2B] border-slate-700 text-slate-100'
-                : 'bg-transparent border-slate-800 text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            {showHistory ? (
-              <Eye className="w-3.5 h-3.5 text-emerald-400" />
-            ) : (
-              <EyeOff className="w-3.5 h-3.5" />
-            )}
-            <span>{t.showTradesOnChart}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowEma((v) => !v)}
-            className={`hidden sm:flex items-center px-2.5 py-1.5 text-xs font-mono font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              showEma
-                ? 'bg-[#151D2B] border-amber-500/40 text-amber-300'
-                : 'bg-transparent border-slate-800 text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            {t.emaLabel}
-          </button>
-
-          <div className="flex items-center bg-[#151D2B] border border-slate-800 rounded-md p-0.5">
-            <button
-              type="button"
-              onClick={() => zoomByFactor(0.72)}
-              title="Zoom out horizontally"
-              aria-label="Zoom out horizontally"
-              className="p-1 text-slate-400 hover:text-slate-100 rounded hover:bg-slate-800 transition-colors cursor-pointer"
-            >
-              <Minus className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => zoomByFactor(1.38)}
-              title="Zoom in horizontally"
-              aria-label="Zoom in horizontally"
-              className="p-1 text-slate-400 hover:text-slate-100 rounded hover:bg-slate-800 transition-colors cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-            </button>
-            <div className="w-px h-3.5 bg-slate-800 mx-0.5" />
-            <button
-              type="button"
-              onClick={() => zoomVerticalByFactor(1.25)}
-              title="Compress vertical price scale"
-              aria-label="Compress vertical price scale"
-              className="p-1 text-slate-400 hover:text-slate-100 rounded hover:bg-slate-800 transition-colors cursor-pointer"
-            >
-              <FoldVertical className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => zoomVerticalByFactor(0.8)}
-              title="Stretch vertical price scale"
-              aria-label="Stretch vertical price scale"
-              className="p-1 text-slate-400 hover:text-slate-100 rounded hover:bg-slate-800 transition-colors cursor-pointer"
-            >
-              <UnfoldVertical className="w-3.5 h-3.5" />
-            </button>
-            <div className="w-px h-3.5 bg-slate-800 mx-0.5" />
-            <button
-              type="button"
-              onClick={resetFullView}
-              title="Reset view"
-              aria-label="Reset view"
-              className="p-1 text-slate-400 hover:text-slate-100 rounded hover:bg-slate-800 transition-colors cursor-pointer"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={onToggleLanguage}
-            className="px-2.5 py-1.5 text-xs font-medium rounded-md bg-[#151D2B] border border-slate-800 text-slate-300 hover:text-white hover:border-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            {language === 'en' ? 'မြန်မာ' : 'EN'}
-          </button>
-        </div>
-      </div>
-
       {/* Interactive Canvas Viewport */}
       <div
         ref={containerRef}
@@ -2185,8 +2274,120 @@ export const TradingChart: React.FC<TradingChartProps> = ({
           onTouchEnd={handleTouchEnd}
         />
 
+        {/* Subtle Top-Left OHLC + Active Strategy Analysis Legend */}
+        {(displayCandle || (showSmc && strategyOverlay)) && (
+          <div className="pointer-events-none absolute top-2.5 left-3.5 z-10 hidden sm:flex flex-col gap-1 text-[11px] font-mono tabular-nums">
+            {displayCandle && (
+              <div className="flex items-center gap-3 text-slate-400/90">
+                <span>
+                  O{' '}
+                  <span
+                    className={
+                      displayCandleUp ? 'text-emerald-400' : 'text-rose-400'
+                    }
+                  >
+                    {formatPrice(displayCandle.open, pair)}
+                  </span>
+                </span>
+                <span>
+                  H{' '}
+                  <span
+                    className={
+                      displayCandleUp ? 'text-emerald-400' : 'text-rose-400'
+                    }
+                  >
+                    {formatPrice(displayCandle.high, pair)}
+                  </span>
+                </span>
+                <span>
+                  L{' '}
+                  <span
+                    className={
+                      displayCandleUp ? 'text-emerald-400' : 'text-rose-400'
+                    }
+                  >
+                    {formatPrice(displayCandle.low, pair)}
+                  </span>
+                </span>
+                <span>
+                  C{' '}
+                  <span
+                    className={
+                      displayCandleUp ? 'text-emerald-400' : 'text-rose-400'
+                    }
+                  >
+                    {formatPrice(displayCandle.close, pair)}
+                  </span>
+                </span>
+              </div>
+            )}
+
+            {showSmc && strategyOverlay && (
+              <div className="flex items-center gap-2 text-[10.5px] text-slate-400/85">
+                <span className="font-sans font-semibold text-sky-300/95">
+                  {STRATEGY_MAP[strategyId]?.shortName ?? strategyId}
+                </span>
+                <span aria-hidden="true" className="text-slate-600">
+                  ·
+                </span>
+                {strategyId === 'smc_ml_v2' && (
+                  <span>OB · FVG · BOS/CHoCH · EQ · EMA 50</span>
+                )}
+                {strategyId === 'smc_sniper' && (
+                  <span>SSL/BSL Sweeps · OB/FVG Retest · CHoCH · EQ</span>
+                )}
+                {strategyId === 'trend_breakout' && (
+                  <span>
+                    Donchian 20 · EMA 20/50 Ribbon · Vol Breakout (ADX{' '}
+                    {strategyOverlay.currentAdx})
+                  </span>
+                )}
+                {strategyId === 'mean_reversion' && (
+                  <span>
+                    Bollinger (20, 2σ) · RSI{' '}
+                    {strategyOverlay.rsi.length > 0
+                      ? Math.round(
+                          strategyOverlay.rsi[strategyOverlay.rsi.length - 1]
+                        )
+                      : 50}{' '}
+                    · OS/OB Bounces
+                  </span>
+                )}
+                {strategyId === 'regime_adaptive' && (
+                  <span>
+                    <span
+                      className={
+                        strategyOverlay.currentRegime === 'TRENDING'
+                          ? 'text-sky-400'
+                          : 'text-violet-400'
+                      }
+                    >
+                      {strategyOverlay.currentRegime === 'TRENDING'
+                        ? 'Trend Mode'
+                        : 'Range Mode'}
+                    </span>{' '}
+                    (ADX {strategyOverlay.currentAdx}) ·{' '}
+                    {strategyOverlay.currentRegime === 'TRENDING'
+                      ? 'SMC + EMA 50'
+                      : 'Bollinger Bands'}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {isSwitching && candles.length > 0 && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-0 h-[2px] z-20 overflow-hidden bg-slate-800/40"
+          >
+            <div className="h-full w-1/3 bg-gradient-to-r from-transparent via-emerald-400/85 to-transparent chart-loading-bar" />
+          </div>
+        )}
+
         {isLoadingMoreHistory && candles.length > 0 && (
-          <div className="pointer-events-none absolute top-2.5 left-3 flex items-center gap-1.5 px-2 py-1 text-[11px] font-mono text-slate-300 bg-[#111824]/90 border border-slate-800 rounded">
+          <div className="pointer-events-none absolute top-12 left-3.5 flex items-center gap-1.5 px-2 py-1 text-[11px] font-mono text-slate-300 bg-[#111824]/90 border border-slate-800 rounded">
             <RefreshCw className="w-3 h-3 animate-spin text-slate-400" />
             <span>History</span>
           </div>

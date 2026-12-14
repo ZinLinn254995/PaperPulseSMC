@@ -12,6 +12,7 @@ export interface Translations {
   feeLabel: string;
   slippageLabel: string;
   startDateLabel: string;
+  candleRangeLabel: string;
   currentDateLabel: string;
   nowPreset: string;
   startAutoTrade: string;
@@ -61,10 +62,33 @@ export interface Translations {
   barsEvaluated: string;
   stopToEditHint: string;
   reasonTp: string;
+  reasonTrail: string;
+  reasonBe: string;
   reasonSl: string;
   reasonStopOut: string;
   reasonFlip: string;
   reasonStop: string;
+  equityLabel: string;
+  startingLabel: string;
+  netProfitLabel: string;
+  maxDrawdownLabel: string;
+  profitFactorLabel: string;
+  avgTradeLabel: string;
+  totalFeesLabel: string;
+  unrealizedLabel: string;
+  peakToTroughLabel: string;
+  strategyLabel: string;
+  strategyLabLabel: string;
+  arenaTabLabel: string;
+  optimizerTabLabel: string;
+  runLabLabel: string;
+  runningLabLabel: string;
+  applyBestLabel: string;
+  applyLabel: string;
+  activeLabel: string;
+  trainSplitLabel: string;
+  forwardSplitLabel: string;
+  robustnessLabel: string;
 }
 
 export const TRANSLATIONS: Record<Language, Translations> = {
@@ -80,22 +104,23 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     feeLabel: 'Fee',
     slippageLabel: 'Slippage',
     startDateLabel: 'Start Date',
+    candleRangeLabel: 'Candles',
     currentDateLabel: 'Now',
     nowPreset: 'Now',
-    startAutoTrade: 'Start ML + SMC Auto Trade',
-    stopAutoTrade: 'Stop Auto Trade',
+    startAutoTrade: 'Start Auto-Trade',
+    stopAutoTrade: 'Stop',
     syncNow: 'Sync',
     syncingData: 'Calculating...',
     autoRunningStatus: 'Running',
     autoStoppedStatus: 'Stopped',
     autoIdleHint:
-      'Set pair, timeframe, capital, fee & slippage — calculates client-side from Start Date to Current Date.',
+      'Set capital, size, leverage, fee & slippage to run ML + SMC from Start Date.',
     openStatus: 'OPEN',
     limitStatus: 'LIMIT',
     limitOrdersCount: 'limit',
     waitingFill: 'Limit Pending',
-    autoManaged: 'Auto TP/SL',
-    tradeHistory: 'Auto Trade History',
+    autoManaged: 'TP/SL',
+    tradeHistory: 'Trade History',
     filterAll: 'All',
     filterProfit: 'Profit',
     filterLoss: 'Loss',
@@ -109,9 +134,9 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     colPnl: 'Net P&L',
     colReturn: 'ROE',
     colTime: 'Exit / Time',
-    noHistoryTitle: 'No auto trades yet',
+    noHistoryTitle: 'No trades yet',
     noHistoryDesc:
-      'Configure your pair, timeframe, capital, fee & slippage above and press Start ML + SMC Auto Trade.',
+      'Configure your parameters above and press Start ML + SMC to begin.',
     showTradesOnChart: 'Chart History',
     emaLabel: 'EMA 20',
     smcLabel: 'SMC',
@@ -130,12 +155,35 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     clickRowHint: 'Click a row to locate on chart',
     bestTrade: 'Best',
     barsEvaluated: 'bars',
-    stopToEditHint: 'Stop Auto Trade to edit parameters',
+    stopToEditHint: 'Stop session to edit parameters',
     reasonTp: 'TP',
+    reasonTrail: 'TRAIL',
+    reasonBe: 'BE',
     reasonSl: 'SL',
     reasonStopOut: 'LIQ',
     reasonFlip: 'FLIP',
     reasonStop: 'STOP',
+    equityLabel: 'Equity',
+    startingLabel: 'Start',
+    netProfitLabel: 'Net Profit',
+    maxDrawdownLabel: 'Max Drawdown',
+    profitFactorLabel: 'Profit Factor',
+    avgTradeLabel: 'Avg Trade',
+    totalFeesLabel: 'Total Fees',
+    unrealizedLabel: 'Open P&L',
+    peakToTroughLabel: 'Peak-to-trough',
+    strategyLabel: 'Strategy',
+    strategyLabLabel: 'Strategy Lab',
+    arenaTabLabel: 'Compare Strategies',
+    optimizerTabLabel: 'Auto-Tune',
+    runLabLabel: 'Refresh',
+    runningLabLabel: 'Testing...',
+    applyBestLabel: 'Use Best',
+    applyLabel: 'Use',
+    activeLabel: 'Active',
+    trainSplitLabel: 'Earlier 70%',
+    forwardSplitLabel: 'Recent 30%',
+    robustnessLabel: 'Rating',
   },
   mm: {
     resetSession: 'အသစ်ပြန်စ',
@@ -149,22 +197,23 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     feeLabel: 'Fee',
     slippageLabel: 'Slippage',
     startDateLabel: 'စတင်သည့်နေ့',
+    candleRangeLabel: 'Candles',
     currentDateLabel: 'လက်ရှိ',
     nowPreset: 'ယခု',
-    startAutoTrade: 'ML + SMC Auto Trade စတင်မည်',
-    stopAutoTrade: 'Auto Trade ရပ်မည်',
+    startAutoTrade: 'Auto-Trade စတင်မည်',
+    stopAutoTrade: 'ရပ်မည်',
     syncNow: 'ပြန်တွက်',
     syncingData: 'တွက်ချက်နေသည်...',
     autoRunningStatus: 'အလုပ်လုပ်နေသည်',
     autoStoppedStatus: 'ရပ်ထားသည်',
     autoIdleHint:
-      'Pair, Timeframe, Capital, Fee, Slippage ထည့်ပြီး စတင်ပါ — Server မလိုဘဲ Start Date မှ လက်ရှိအချိန်အထိ တွက်ချက်ပေးမည်။',
+      'Capital, Size, Leverage, Fee, Slippage တို့ကို သတ်မှတ်ပြီး စတင်နိုင်ပါသည်။',
     openStatus: 'OPEN',
     limitStatus: 'LIMIT',
     limitOrdersCount: 'limit',
     waitingFill: 'Limit စောင့်ဆိုင်း',
-    autoManaged: 'Auto TP/SL',
-    tradeHistory: 'Auto Trade မှတ်တမ်း',
+    autoManaged: 'TP/SL',
+    tradeHistory: 'Trade မှတ်တမ်း',
     filterAll: 'အားလုံး',
     filterProfit: 'အမြတ်',
     filterLoss: 'အရှုံး',
@@ -178,9 +227,9 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     colPnl: 'အသားတင် P&L',
     colReturn: 'ROE',
     colTime: 'အခြေအနေ / အချိန်',
-    noHistoryTitle: 'Auto Trade မှတ်တမ်း မရှိသေးပါ',
+    noHistoryTitle: 'Trade မှတ်တမ်း မရှိသေးပါ',
     noHistoryDesc:
-      'အပေါ်တွင် Coin Pair, Timeframe, Capital, Fee, Slippage တို့ကို သတ်မှတ်ပြီး ML + SMC Auto Trade စတင်မည် ခလုတ်ကို နှိပ်ပါ။',
+      'အပေါ်တွင် Setting များသတ်မှတ်ပြီး ML + SMC စတင်မည် ခလုတ်ကို နှိပ်ပါ။',
     showTradesOnChart: 'Chart မှတ်တမ်း',
     emaLabel: 'EMA 20',
     smcLabel: 'SMC',
@@ -199,11 +248,34 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     clickRowHint: 'Chart ပေါ်တွင်ကြည့်ရန် မှတ်တမ်းတန်းကိုနှိပ်ပါ',
     bestTrade: 'အများဆုံးအမြတ်',
     barsEvaluated: 'bars',
-    stopToEditHint: 'Setting ပြင်ရန် Auto Trade ကို အရင်ရပ်ပါ',
+    stopToEditHint: 'Setting ပြင်ရန် အရင်ရပ်ပါ',
     reasonTp: 'TP',
+    reasonTrail: 'TRAIL',
+    reasonBe: 'BE',
     reasonSl: 'SL',
     reasonStopOut: 'LIQ',
     reasonFlip: 'FLIP',
     reasonStop: 'STOP',
+    equityLabel: 'လက်ရှိအရင်းငွေ',
+    startingLabel: 'မူလအရင်း',
+    netProfitLabel: 'အသားတင်အမြတ်',
+    maxDrawdownLabel: 'Max Drawdown',
+    profitFactorLabel: 'Profit Factor',
+    avgTradeLabel: 'ပျမ်းမျှ/ကြိမ်',
+    totalFeesLabel: 'စုစုပေါင်း Fee',
+    unrealizedLabel: 'Open P&L',
+    peakToTroughLabel: 'အမြင့်ဆုံးမှအကျ',
+    strategyLabel: 'နည်းလမ်း',
+    strategyLabLabel: 'Strategy Lab',
+    arenaTabLabel: 'နည်းလမ်း ၅ မျိုး နှိုင်းယှဉ်',
+    optimizerTabLabel: 'Auto-Tune',
+    runLabLabel: 'ပြန်စမ်းမည်',
+    runningLabLabel: 'စမ်းသပ်နေသည်...',
+    applyBestLabel: 'အကောင်းဆုံး သုံးမည်',
+    applyLabel: 'သုံးမည်',
+    activeLabel: 'သုံးနေသည်',
+    trainSplitLabel: 'အရင် 70%',
+    forwardSplitLabel: 'နောက်ဆုံး 30%',
+    robustnessLabel: 'အဆင့်',
   },
 };

@@ -1,22 +1,39 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FlaskConical, Radio } from 'lucide-react';
 import {
   AutoTradeConfig,
   AutoTradeSimulationResult,
   Candle,
+  CandleRangeOption,
   ClosedTrade,
   FeedStatus,
-  Language,
+  LiveTestBot,
   PairId,
+  StrategyId,
+  StrategyLabBenchmarkRow,
+  StrategyParams,
   Timeframe,
 } from './types/trading';
 import {
   DEFAULT_FEE_RATE,
   DEFAULT_SLIPPAGE_RATE,
-  MARKET_PAIRS,
   TIMEFRAME_MS,
   TIMEFRAMES,
+  calculateUnrealizedPnl,
+  formatCurrency,
+  formatPercent,
+  formatPrice,
+  isValidPairId,
 } from './engine/marketEngine';
-import { simulateSmcMlAutoTrade } from './engine/smcMlEngine';
+import {
+  DEFAULT_STRATEGY_ID,
+  DEFAULT_STRATEGY_PARAMS,
+  STRATEGY_MAP,
+  sanitizeStrategyId,
+  sanitizeStrategyParams,
+  simulateSmcMlAutoTrade,
+} from './engine/smcMlEngine';
+import { resolveLabWindow } from './engine/strategyLab';
 import {
   fetchCandlesInRange,
   fetchLiveCandlesAndTicker,
@@ -24,16 +41,20 @@ import {
   subscribeLiveMarketStream,
 } from './services/liveMarketFeed';
 import { TRANSLATIONS } from './i18n/translations';
-import { CapitalSummaryBar } from './components/CapitalSummaryBar';
 import { TradingChart } from './components/TradingChart';
-import { AutoTradeBar } from './components/AutoTradeBar';
+import { ChartToolbar } from './components/ChartToolbar';
+import { StrategyLabSidebar } from './components/StrategyLabSidebar';
 import { TradeHistoryTable } from './components/TradeHistoryTable';
+import { MarketPairPicker } from './components/MarketPairPicker';
+import { LiveTestPage } from './components/LiveTestPage';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import { useLiveTestPortfolio } from './hooks/useLiveTestPortfolio';
 
 const STORAGE_SESSIONS_KEY = 'paperpulse_auto_sessions_v2';
 const LEGACY_SESSION_KEY = 'paperpulse_auto_session_v1';
 const STORAGE_VIEW_KEY = 'paperpulse_view_v2';
-const STORAGE_LANG_KEY = 'paperpulse_lang_v1';
-const DEFAULT_CAPITAL = 10_000;
+const DEFAULT_CAPITAL = 100;
+const DEFAULT_LEVERAGE = 1;
 const WARMUP_BARS = 220;
 const MAX_CANDLES_IN_MEMORY = 5500;
 
@@ -47,18 +68,30 @@ function createDefaultSession(
   defaults?: Partial<
     Pick<
       AutoTradeConfig,
-      'startingCapital' | 'sizePercent' | 'leverage' | 'feeRate' | 'slippageRate'
+      | 'startingCapital'
+      | 'sizePercent'
+      | 'leverage'
+      | 'feeRate'
+      | 'slippageRate'
+      | 'strategyId'
+      | 'strategyParams'
     >
   >
 ): AutoTradeConfig {
+  const strategyId = defaults?.strategyId ?? DEFAULT_STRATEGY_ID;
   return {
     pair,
     timeframe,
     startingCapital: defaults?.startingCapital ?? DEFAULT_CAPITAL,
     sizePercent: defaults?.sizePercent ?? 100,
-    leverage: defaults?.leverage ?? 5,
+    leverage: defaults?.leverage ?? DEFAULT_LEVERAGE,
     feeRate: defaults?.feeRate ?? DEFAULT_FEE_RATE,
     slippageRate: defaults?.slippageRate ?? DEFAULT_SLIPPAGE_RATE,
+    strategyId,
+    strategyParams: sanitizeStrategyParams(
+      defaults?.strategyParams ?? DEFAULT_STRATEGY_PARAMS,
+      strategyId
+    ),
     startedAt: null,
     stoppedAt: null,
     isRunning: false,
@@ -70,9 +103,7 @@ function sanitizeSession(
   fallbackPair: PairId,
   fallbackTf: Timeframe
 ): AutoTradeConfig {
-  const validPair = MARKET_PAIRS.some((p) => p.id === raw?.pair)
-    ? (raw!.pair as PairId)
-    : fallbackPair;
+  const validPair = isValidPairId(raw?.pair) ? raw.pair : fallbackPair;
   const validTf = TIMEFRAMES.some((tf) => tf.id === raw?.timeframe)
     ? (raw!.timeframe as Timeframe)
     : fallbackTf;
@@ -82,21 +113,37 @@ function sanitizeSession(
     raw.startingCapital >= 10
       ? raw.startingCapital
       : DEFAULT_CAPITAL;
-  return {
+  const strategyId = sanitizeStrategyId(raw?.strategyId);
+  const strategyParams = sanitizeStrategyParams(raw?.strategyParams, strategyId);
+  const session: AutoTradeConfig = {
     pair: validPair,
     timeframe: validTf,
     startingCapital: cap,
     sizePercent: typeof raw?.sizePercent === 'number' ? raw.sizePercent : 100,
-    leverage: typeof raw?.leverage === 'number' ? raw.leverage : 5,
+    leverage:
+      typeof raw?.leverage === 'number' ? raw.leverage : DEFAULT_LEVERAGE,
     feeRate: typeof raw?.feeRate === 'number' ? raw.feeRate : DEFAULT_FEE_RATE,
     slippageRate:
       typeof raw?.slippageRate === 'number'
         ? raw.slippageRate
         : DEFAULT_SLIPPAGE_RATE,
+    strategyId,
+    strategyParams,
     startedAt: typeof raw?.startedAt === 'number' ? raw.startedAt : null,
     stoppedAt: typeof raw?.stoppedAt === 'number' ? raw.stoppedAt : null,
     isRunning: Boolean(raw?.isRunning && typeof raw?.startedAt === 'number'),
   };
+  // Upgrade untouched idle entries that still hold legacy defaults ($10,000 / 5x)
+  if (
+    !session.isRunning &&
+    session.startedAt === null &&
+    session.startingCapital === 10_000 &&
+    session.leverage === 5
+  ) {
+    session.startingCapital = DEFAULT_CAPITAL;
+    session.leverage = DEFAULT_LEVERAGE;
+  }
+  return session;
 }
 
 function loadSavedSessions(): Record<string, AutoTradeConfig> {
@@ -110,9 +157,7 @@ function loadSavedSessions(): Record<string, AutoTradeConfig> {
       const out: Record<string, AutoTradeConfig> = {};
       for (const [key, value] of Object.entries(parsed)) {
         const [pPart, tfPart] = key.split('__');
-        const validPair = MARKET_PAIRS.some((p) => p.id === pPart)
-          ? (pPart as PairId)
-          : 'BTC/USDT';
+        const validPair = isValidPairId(pPart) ? pPart : 'BTC/USDT';
         const validTf = TIMEFRAMES.some((tf) => tf.id === tfPart)
           ? (tfPart as Timeframe)
           : '5m';
@@ -137,14 +182,18 @@ function loadSavedSessions(): Record<string, AutoTradeConfig> {
   return {};
 }
 
-function loadSavedView(): { pair: PairId; timeframe: Timeframe } {
+function loadSavedView(): {
+  pair: PairId;
+  timeframe: Timeframe;
+} {
   try {
     const raw = localStorage.getItem(STORAGE_VIEW_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as { pair?: PairId; timeframe?: Timeframe };
-      const validPair = MARKET_PAIRS.some((p) => p.id === parsed.pair)
-        ? (parsed.pair as PairId)
-        : 'BTC/USDT';
+      const parsed = JSON.parse(raw) as {
+        pair?: PairId;
+        timeframe?: Timeframe;
+      };
+      const validPair = isValidPairId(parsed.pair) ? parsed.pair : 'BTC/USDT';
       const validTf = TIMEFRAMES.some((tf) => tf.id === parsed.timeframe)
         ? (parsed.timeframe as Timeframe)
         : '5m';
@@ -156,12 +205,34 @@ function loadSavedView(): { pair: PairId; timeframe: Timeframe } {
   return { pair: 'BTC/USDT', timeframe: '5m' };
 }
 
-function loadSavedLanguage(): Language {
-  try {
-    return localStorage.getItem(STORAGE_LANG_KEY) === 'mm' ? 'mm' : 'en';
-  } catch {
-    return 'en';
-  }
+interface DisplayedMarket {
+  key: string;
+  pair: PairId;
+  timeframe: Timeframe;
+  candles: Candle[];
+  livePrice: number;
+  priceChange24h: number;
+}
+
+interface CachedMarketSnapshot {
+  pair: PairId;
+  timeframe: Timeframe;
+  candles: Candle[];
+  livePrice: number;
+  priceChange24h: number;
+  updatedAt: number;
+}
+
+function mergeLatestCandles(existing: Candle[], incoming: Candle[]): Candle[] {
+  if (existing.length === 0) return incoming;
+  if (incoming.length === 0) return existing;
+  const byTime = new Map<number, Candle>();
+  for (const c of existing) byTime.set(c.time, c);
+  for (const c of incoming) byTime.set(c.time, c);
+  const merged = Array.from(byTime.values()).sort((a, b) => a.time - b.time);
+  return merged.length > MAX_CANDLES_IN_MEMORY
+    ? merged.slice(merged.length - MAX_CANDLES_IN_MEMORY)
+    : merged;
 }
 
 export default function App() {
@@ -172,7 +243,6 @@ export default function App() {
   );
   const [sessions, setSessions] =
     useState<Record<string, AutoTradeConfig>>(loadSavedSessions);
-  const [language, setLanguage] = useState<Language>(loadSavedLanguage);
 
   const activeKey = makeSessionKey(activePair, activeTimeframe);
   const activeConfig: AutoTradeConfig = useMemo(() => {
@@ -181,36 +251,34 @@ export default function App() {
     );
   }, [sessions, activeKey, activePair, activeTimeframe]);
 
-  // Which pairs & timeframes currently have an active running Auto Trade session
-  const runningPairsSet = useMemo(() => {
-    const set = new Set<PairId>();
-    for (const s of Object.values(sessions)) {
-      if (s.isRunning) set.add(s.pair);
-    }
-    return set;
-  }, [sessions]);
+  const [activePage, setActivePage] = useState<'lab' | 'live'>('lab');
+  const [highlightBotId, setHighlightBotId] = useState<string | null>(null);
+  const liveTest = useLiveTestPortfolio();
 
-  const runningTimeframesForActivePair = useMemo(() => {
-    const list: Timeframe[] = [];
-    for (const tf of TIMEFRAMES) {
-      const s = sessions[makeSessionKey(activePair, tf.id)];
-      if (s?.isRunning) list.push(tf.id);
-    }
-    return list;
-  }, [sessions, activePair]);
+  // Atomic market state: candles, pair, timeframe, price, and 24h change always swap together
+  // in a single frame so switching pair/timeframe never wipes the screen or flashes empty states.
+  const [displayedMarket, setDisplayedMarket] = useState<DisplayedMarket>(() => ({
+    key: '',
+    pair: initialView.current.pair,
+    timeframe: initialView.current.timeframe,
+    candles: [],
+    livePrice: 0,
+    priceChange24h: 0,
+  }));
 
-  const [candles, setCandles] = useState<Candle[]>([]);
-  const [candlesMarketKey, setCandlesMarketKey] = useState<string>('');
-  const [livePrice, setLivePrice] = useState<number>(0);
-  const [priceChange24h, setPriceChange24h] = useState<number>(0);
   const [feedStatus, setFeedStatus] = useState<FeedStatus>('connecting');
-  const [isLoadingCandles, setIsLoadingCandles] = useState<boolean>(true);
-  const [isSyncingRange, setIsSyncingRange] = useState<boolean>(false);
+  const [isInitialLoading, setIsInitialLoading] = useState<boolean>(true);
+  const [isSwitchingMarket, setIsSwitchingMarket] = useState<boolean>(false);
   const [isLoadingMoreHistory, setIsLoadingMoreHistory] =
     useState<boolean>(false);
   const [feedError, setFeedError] = useState<string | null>(null);
   const [reloadSeq, setReloadSeq] = useState<number>(0);
   const [simEpoch, setSimEpoch] = useState<number>(0);
+  const [candleRange, setCandleRange] = useState<CandleRangeOption>(300);
+  const [labRows, setLabRows] = useState<StrategyLabBenchmarkRow[]>([]);
+  const [showSmc, setShowSmc] = useState<boolean>(true);
+  const [showHistory, setShowHistory] = useState<boolean>(true);
+  const [showEma, setShowEma] = useState<boolean>(true);
 
   const [selectedTradeId, setSelectedTradeId] = useState<string | null>(null);
   const [focusRequest, setFocusRequest] = useState<{
@@ -222,16 +290,22 @@ export default function App() {
     seq: number;
   } | null>(null);
 
-  const candlesRef = useRef<Candle[]>(candles);
-  candlesRef.current = candles;
-  const livePriceRef = useRef<number>(livePrice);
-  livePriceRef.current = livePrice;
+  const marketCacheRef = useRef<Map<string, CachedMarketSnapshot>>(new Map());
+  const displayedMarketRef = useRef<DisplayedMarket>(displayedMarket);
+  displayedMarketRef.current = displayedMarket;
+  const feedStatusRef = useRef<FeedStatus>(feedStatus);
+  feedStatusRef.current = feedStatus;
+
   const serverTimeOffsetRef = useRef<number>(0);
   const loadingHistoryRef = useRef<boolean>(false);
-  const reachedHistoryStartRef = useRef<boolean>(false);
+  const reachedHistoryStartByKeyRef = useRef<Record<string, boolean>>({});
   const prevTradeCountByKeyRef = useRef<Record<string, number>>({});
+  const activeRequestIdRef = useRef<number>(0);
+  const lastSwitchAtRef = useRef<number>(0);
+  const isRapidSwitchRef = useRef<boolean>(false);
+  const lastHandledReloadSeqRef = useRef<number>(0);
 
-  const t = TRANSLATIONS[language];
+  const t = TRANSLATIONS.en;
 
   // Persist all independent (pair, timeframe) Auto-Trade sessions locally
   useEffect(() => {
@@ -246,58 +320,297 @@ export default function App() {
     try {
       localStorage.setItem(
         STORAGE_VIEW_KEY,
-        JSON.stringify({ pair: activePair, timeframe: activeTimeframe })
+        JSON.stringify({
+          pair: activePair,
+          timeframe: activeTimeframe,
+        })
       );
     } catch {
       // ignore
     }
   }, [activePair, activeTimeframe]);
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_LANG_KEY, language);
-    } catch {
-      // ignore
-    }
-  }, [language]);
+  const applyCachedSwitchIfAvailable = useCallback(
+    (nextPair: PairId, nextTf: Timeframe) => {
+      const nextKey = makeSessionKey(nextPair, nextTf);
+      const cached = marketCacheRef.current.get(nextKey);
+      if (cached && cached.candles.length > 0) {
+        setDisplayedMarket({
+          key: nextKey,
+          pair: nextPair,
+          timeframe: nextTf,
+          candles: cached.candles,
+          livePrice: cached.livePrice,
+          priceChange24h: cached.priceChange24h,
+        });
+        setIsInitialLoading(false);
+        setIsSwitchingMarket(false);
+        setFeedError(null);
+      }
+      setSelectedTradeId(null);
+      setFocusRequest(null);
+    },
+    []
+  );
 
-  // Fetch Binance OHLCV candles for the active (pair, timeframe) covering [Start Date - warmup .. Current Date]
+  const handleSelectPair = useCallback(
+    (nextPair: PairId) => {
+      if (nextPair === activePair) return;
+      const now = performance.now();
+      isRapidSwitchRef.current = now - lastSwitchAtRef.current < 240;
+      lastSwitchAtRef.current = now;
+      setLabRows([]);
+      setActivePair(nextPair);
+      applyCachedSwitchIfAvailable(nextPair, activeTimeframe);
+    },
+    [activePair, activeTimeframe, applyCachedSwitchIfAvailable]
+  );
+
+  const handleSelectTimeframe = useCallback(
+    (nextTf: Timeframe) => {
+      if (nextTf === activeTimeframe) return;
+      const now = performance.now();
+      isRapidSwitchRef.current = now - lastSwitchAtRef.current < 240;
+      lastSwitchAtRef.current = now;
+      setLabRows([]);
+      setActiveTimeframe(nextTf);
+      applyCachedSwitchIfAvailable(activePair, nextTf);
+    },
+    [activePair, activeTimeframe, applyCachedSwitchIfAvailable]
+  );
+
+  // Fetch Binance OHLCV candles for the active (pair, timeframe) with stale-while-revalidate,
+  // in-memory caching, and rapid-switch debouncing to guarantee zero blinking/flickering.
   useEffect(() => {
     const controller = new AbortController();
     let cancelled = false;
     let unsubscribe: (() => void) | null = null;
+    let fetchDebounceTimer: number | null = null;
+    let subtleLoaderTimer: number | null = null;
+    let tickFlushTimer: number | null = null;
+    let pendingTickPrice: number | null = null;
 
+    const reqId = ++activeRequestIdRef.current;
     const reqKey = makeSessionKey(activePair, activeTimeframe);
-    const hasRangeSession = activeConfig.startedAt !== null;
+    const isExplicitReload = reloadSeq !== lastHandledReloadSeqRef.current;
+    lastHandledReloadSeqRef.current = reloadSeq;
 
-    setIsLoadingCandles(true);
-    setIsSyncingRange(hasRangeSession);
-    setIsLoadingMoreHistory(false);
+    const cached = marketCacheRef.current.get(reqKey);
+    const tfMs = TIMEFRAME_MS[activeTimeframe];
+    const effectiveBars = candleRange > 0 ? candleRange : 300;
+    const neededBars = Math.max(500, effectiveBars + WARMUP_BARS);
+    const cacheCoversRange = Boolean(
+      cached && cached.candles.length >= neededBars
+    );
+
     loadingHistoryRef.current = false;
-    reachedHistoryStartRef.current = false;
+    setIsLoadingMoreHistory(false);
     setFeedError(null);
-    setCandles([]);
-    setCandlesMarketKey('');
-    setLivePrice(0);
-    setSelectedTradeId(null);
 
-    const init = async () => {
+    if (cached && cached.candles.length > 0 && displayedMarketRef.current.key !== reqKey) {
+      setDisplayedMarket({
+        key: reqKey,
+        pair: activePair,
+        timeframe: activeTimeframe,
+        candles: cached.candles,
+        livePrice: cached.livePrice,
+        priceChange24h: cached.priceChange24h,
+      });
+      setIsInitialLoading(false);
+    }
+
+    const needsVisibleFetch = !cacheCoversRange || isExplicitReload;
+    if (needsVisibleFetch && displayedMarketRef.current.candles.length > 0) {
+      // Only show the subtle top progress bar if the network takes >160ms
+      subtleLoaderTimer = window.setTimeout(() => {
+        if (!cancelled && activeRequestIdRef.current === reqId) {
+          setIsSwitchingMarket(true);
+        }
+      }, 160);
+    } else {
+      setIsSwitchingMarket(false);
+    }
+
+    const flushPendingTick = () => {
+      tickFlushTimer = null;
+      if (cancelled || activeRequestIdRef.current !== reqId) return;
+      const price = pendingTickPrice;
+      pendingTickPrice = null;
+      if (price === null || !Number.isFinite(price) || price <= 0) return;
+
+      setDisplayedMarket((prev) => {
+        if (prev.key !== reqKey || prev.candles.length === 0) return prev;
+        const last = prev.candles[prev.candles.length - 1];
+        if (
+          prev.livePrice === price &&
+          last.close === price &&
+          price <= last.high &&
+          price >= last.low
+        ) {
+          return prev;
+        }
+        const updatedCandles = [...prev.candles];
+        updatedCandles[updatedCandles.length - 1] = {
+          ...last,
+          close: price,
+          high: Math.max(last.high, price),
+          low: Math.min(last.low, price),
+        };
+        const next: DisplayedMarket = {
+          ...prev,
+          livePrice: price,
+          candles: updatedCandles,
+        };
+        marketCacheRef.current.set(reqKey, {
+          pair: activePair,
+          timeframe: activeTimeframe,
+          candles: updatedCandles,
+          livePrice: price,
+          priceChange24h: prev.priceChange24h,
+          updatedAt: Date.now(),
+        });
+        return next;
+      });
+    };
+
+    const startLiveStream = () => {
+      if (cancelled || activeRequestIdRef.current !== reqId) return;
+      unsubscribe = subscribeLiveMarketStream(activePair, activeTimeframe, {
+        onStatus: (status) => {
+          if (cancelled || activeRequestIdRef.current !== reqId) return;
+          // Avoid flashing green -> gray -> green when switching pairs while already connected
+          if (
+            status === 'connecting' &&
+            (feedStatusRef.current === 'live' || feedStatusRef.current === 'polling')
+          ) {
+            return;
+          }
+          setFeedStatus(status);
+        },
+        onServerTime: (serverTimeMs) => {
+          serverTimeOffsetRef.current = serverTimeMs - Date.now();
+        },
+        onKline: (incoming) => {
+          if (cancelled || activeRequestIdRef.current !== reqId) return;
+          let openedNewBar = false;
+          setDisplayedMarket((prev) => {
+            if (prev.key !== reqKey) return prev;
+            if (prev.candles.length === 0) {
+              const nextCandles = [incoming];
+              marketCacheRef.current.set(reqKey, {
+                pair: activePair,
+                timeframe: activeTimeframe,
+                candles: nextCandles,
+                livePrice: incoming.close,
+                priceChange24h: prev.priceChange24h,
+                updatedAt: Date.now(),
+              });
+              return {
+                ...prev,
+                candles: nextCandles,
+                livePrice: incoming.close,
+              };
+            }
+            const last = prev.candles[prev.candles.length - 1];
+            let nextCandles: Candle[];
+            if (incoming.time === last.time) {
+              nextCandles = [...prev.candles];
+              nextCandles[nextCandles.length - 1] = {
+                ...incoming,
+                high: Math.max(last.high, incoming.high),
+                low: Math.min(last.low, incoming.low),
+              };
+            } else if (incoming.time > last.time) {
+              openedNewBar = true;
+              const appended = [...prev.candles, incoming];
+              nextCandles =
+                appended.length > MAX_CANDLES_IN_MEMORY
+                  ? appended.slice(appended.length - MAX_CANDLES_IN_MEMORY)
+                  : appended;
+            } else {
+              return prev;
+            }
+            const nextPrice = incoming.close > 0 ? incoming.close : prev.livePrice;
+            marketCacheRef.current.set(reqKey, {
+              pair: activePair,
+              timeframe: activeTimeframe,
+              candles: nextCandles,
+              livePrice: nextPrice,
+              priceChange24h: prev.priceChange24h,
+              updatedAt: Date.now(),
+            });
+            return {
+              ...prev,
+              candles: nextCandles,
+              livePrice: nextPrice,
+            };
+          });
+          if (openedNewBar) {
+            setSimEpoch((e) => e + 1);
+          }
+        },
+        onTradePrice: (_pairId, price) => {
+          if (
+            cancelled ||
+            activeRequestIdRef.current !== reqId ||
+            !Number.isFinite(price) ||
+            price <= 0
+          ) {
+            return;
+          }
+          pendingTickPrice = price;
+          if (tickFlushTimer === null) {
+            tickFlushTimer = window.setTimeout(flushPendingTick, 65);
+          }
+        },
+        on24hChange: (_pairId, changePct) => {
+          if (cancelled || activeRequestIdRef.current !== reqId) return;
+          setDisplayedMarket((prev) => {
+            if (prev.key !== reqKey || prev.priceChange24h === changePct) {
+              return prev;
+            }
+            const cachedEntry = marketCacheRef.current.get(reqKey);
+            if (cachedEntry) {
+              cachedEntry.priceChange24h = changePct;
+            }
+            return { ...prev, priceChange24h: changePct };
+          });
+        },
+      });
+    };
+
+    const runFetch = async () => {
       try {
         const nowMs = Date.now() + serverTimeOffsetRef.current;
-        const tfMs = TIMEFRAME_MS[activeTimeframe];
-
         let snapshot;
-        if (activeConfig.startedAt !== null) {
-          const fetchStart = activeConfig.startedAt - WARMUP_BARS * tfMs;
-          const fetchEnd = activeConfig.isRunning
-            ? nowMs
-            : Math.max(nowMs, activeConfig.stoppedAt ?? nowMs);
+
+        const isWarmCache =
+          cacheCoversRange &&
+          !isExplicitReload &&
+          cached &&
+          Date.now() - cached.updatedAt < 45_000;
+
+        if (isWarmCache && cached) {
+          // Fast incremental refresh: only fetch the latest 20 bars to fill any gap
+          const delta = await fetchLiveCandlesAndTicker(
+            activePair,
+            activeTimeframe,
+            20,
+            controller.signal
+          );
+          snapshot = {
+            candles: mergeLatestCandles(cached.candles, delta.candles),
+            lastPrice: delta.lastPrice,
+            priceChangePercent24h: delta.priceChangePercent24h,
+          };
+        } else if (neededBars > 500) {
+          const fetchStart = nowMs - neededBars * tfMs;
           snapshot = await fetchCandlesInRange(
             activePair,
             activeTimeframe,
             fetchStart,
-            fetchEnd,
-            MAX_CANDLES_IN_MEMORY,
+            nowMs,
+            neededBars + 60,
             controller.signal
           );
         } else {
@@ -309,19 +622,41 @@ export default function App() {
           );
         }
 
-        if (cancelled) return;
+        if (cancelled || activeRequestIdRef.current !== reqId) return;
 
-        setCandles(snapshot.candles);
-        setCandlesMarketKey(reqKey);
-        setPriceChange24h(snapshot.priceChangePercent24h);
-        setLivePrice(snapshot.lastPrice);
-        setIsLoadingCandles(false);
-        setIsSyncingRange(false);
+        if (subtleLoaderTimer !== null) {
+          window.clearTimeout(subtleLoaderTimer);
+          subtleLoaderTimer = null;
+        }
+
+        marketCacheRef.current.set(reqKey, {
+          pair: activePair,
+          timeframe: activeTimeframe,
+          candles: snapshot.candles,
+          livePrice: snapshot.lastPrice,
+          priceChange24h: snapshot.priceChangePercent24h,
+          updatedAt: Date.now(),
+        });
+
+        setDisplayedMarket({
+          key: reqKey,
+          pair: activePair,
+          timeframe: activeTimeframe,
+          candles: snapshot.candles,
+          livePrice: snapshot.lastPrice,
+          priceChange24h: snapshot.priceChangePercent24h,
+        });
+        setIsInitialLoading(false);
+        setIsSwitchingMarket(false);
         setSimEpoch((e) => e + 1);
       } catch (err) {
-        if (cancelled) return;
-        setIsLoadingCandles(false);
-        setIsSyncingRange(false);
+        if (cancelled || activeRequestIdRef.current !== reqId) return;
+        if (subtleLoaderTimer !== null) {
+          window.clearTimeout(subtleLoaderTimer);
+          subtleLoaderTimer = null;
+        }
+        setIsInitialLoading(false);
+        setIsSwitchingMarket(false);
         setFeedStatus('error');
         setFeedError(
           err instanceof Error ? err.message : 'Failed to load live feed'
@@ -329,133 +664,119 @@ export default function App() {
         return;
       }
 
-      if (cancelled) return;
-
-      unsubscribe = subscribeLiveMarketStream(activePair, activeTimeframe, {
-        onStatus: (status) => {
-          if (!cancelled) setFeedStatus(status);
-        },
-        onServerTime: (serverTimeMs) => {
-          serverTimeOffsetRef.current = serverTimeMs - Date.now();
-        },
-        onKline: (incoming) => {
-          if (cancelled) return;
-          let openedNewBar = false;
-          setCandles((prev) => {
-            if (prev.length === 0) return [incoming];
-            const last = prev[prev.length - 1];
-            if (incoming.time === last.time) {
-              const updated = [...prev];
-              updated[updated.length - 1] = {
-                ...incoming,
-                high: Math.max(last.high, incoming.high),
-                low: Math.min(last.low, incoming.low),
-              };
-              return updated;
-            }
-            if (incoming.time > last.time) {
-              openedNewBar = true;
-              const next = [...prev, incoming];
-              return next.length > MAX_CANDLES_IN_MEMORY
-                ? next.slice(next.length - MAX_CANDLES_IN_MEMORY)
-                : next;
-            }
-            return prev;
-          });
-          if (openedNewBar) {
-            setSimEpoch((e) => e + 1);
-          }
-        },
-        onTradePrice: (_pairId, price) => {
-          if (cancelled || !Number.isFinite(price) || price <= 0) return;
-          setLivePrice(price);
-          setCandles((prev) => {
-            if (prev.length === 0) return prev;
-            const last = prev[prev.length - 1];
-            if (
-              last.close === price &&
-              price <= last.high &&
-              price >= last.low
-            ) {
-              return prev;
-            }
-            const updated = [...prev];
-            updated[updated.length - 1] = {
-              ...last,
-              close: price,
-              high: Math.max(last.high, price),
-              low: Math.min(last.low, price),
-            };
-            return updated;
-          });
-        },
-        on24hChange: (_pairId, changePct) => {
-          if (!cancelled) {
-            setPriceChange24h(changePct);
-          }
-        },
-      });
+      if (cancelled || activeRequestIdRef.current !== reqId) return;
+      startLiveStream();
     };
 
-    void init();
+    // Debounce slightly ONLY when the user is rapidly clicking through multiple pairs/timeframes
+    // (or when already displaying instant cached data) to avoid churning REST/WS connections.
+    const delayMs = isExplicitReload
+      ? 0
+      : isRapidSwitchRef.current
+        ? 110
+        : cacheCoversRange
+          ? 90
+          : 0;
+
+    if (delayMs > 0) {
+      fetchDebounceTimer = window.setTimeout(() => {
+        fetchDebounceTimer = null;
+        void runFetch();
+      }, delayMs);
+    } else {
+      void runFetch();
+    }
 
     return () => {
       cancelled = true;
+      if (fetchDebounceTimer !== null) window.clearTimeout(fetchDebounceTimer);
+      if (subtleLoaderTimer !== null) window.clearTimeout(subtleLoaderTimer);
+      if (tickFlushTimer !== null) window.clearTimeout(tickFlushTimer);
       controller.abort();
       if (unsubscribe) unsubscribe();
     };
+  }, [activePair, activeTimeframe, candleRange, reloadSeq]);
+
+  // Config corresponding to the currently displayed market (keeps Capital Summary, Chart, Strategy Lab & Trade History 100% synchronized)
+  const displayedConfig: AutoTradeConfig = useMemo(() => {
+    if (!displayedMarket.key) return activeConfig;
+    return (
+      sessions[displayedMarket.key] ??
+      createDefaultSession(displayedMarket.pair, displayedMarket.timeframe)
+    );
   }, [
-    activePair,
-    activeTimeframe,
-    activeConfig.startedAt,
-    activeConfig.isRunning,
-    activeConfig.stoppedAt,
-    reloadSeq,
+    sessions,
+    displayedMarket.key,
+    displayedMarket.pair,
+    displayedMarket.timeframe,
+    activeConfig,
   ]);
 
-  // Deterministic client-side ML + SMC simulation for the currently viewed (pair, timeframe) session
+  // Deterministic client-side simulation synced 1-to-1 with Strategy Lab's exact window
   const simulation: AutoTradeSimulationResult = useMemo(() => {
     const nowMs = Date.now() + serverTimeOffsetRef.current;
-    // Guard against stale candles from a previous pair/timeframe while switching
-    if (candlesMarketKey !== activeKey || candlesRef.current.length === 0) {
+    const candles = displayedMarketRef.current.candles;
+    if (!displayedMarket.key || candles.length < 45) {
       return {
-        startingCapital: activeConfig.startingCapital,
-        balance: activeConfig.startingCapital,
+        startingCapital: displayedConfig.startingCapital,
+        balance: displayedConfig.startingCapital,
         openPosition: null,
         limitOrders: [],
         tradeHistory: [],
         nextTradeNumber: 1,
         latestSignal: null,
         evaluatedBars: 0,
-        fromTime: activeConfig.startedAt ?? nowMs,
-        toTime: activeConfig.isRunning
-          ? nowMs
-          : (activeConfig.stoppedAt ?? nowMs),
+        fromTime: nowMs,
+        toTime: nowMs,
       };
     }
+    const effectiveBars = candleRange > 0 ? candleRange : 300;
+    const win = resolveLabWindow(candles, effectiveBars, null);
+    const liveConfig: AutoTradeConfig = {
+      ...displayedConfig,
+      startedAt: win.startTime,
+      stoppedAt: null,
+      isRunning: true,
+    };
     return simulateSmcMlAutoTrade({
-      candles: candlesRef.current,
-      config: activeConfig,
-      livePrice: livePriceRef.current,
+      candles,
+      config: liveConfig,
+      livePrice: displayedMarketRef.current.livePrice,
       nowMs,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeConfig, activeKey, candlesMarketKey, simEpoch]);
+  }, [displayedConfig, displayedMarket.key, candleRange, simEpoch]);
 
   // Real-time intra-candle TP / SL / Limit Fill detection on live ticks
   useEffect(() => {
-    if (!activeConfig.isRunning || livePrice <= 0 || candlesMarketKey !== activeKey)
+    if (
+      displayedMarket.livePrice <= 0 ||
+      displayedMarket.key !== activeKey
+    ) {
       return;
+    }
+    const price = displayedMarket.livePrice;
     const pos = simulation.openPosition;
     if (pos) {
       const isLong = pos.side === 'LONG';
       const hitTp =
         pos.takeProfit != null &&
-        (isLong ? livePrice >= pos.takeProfit : livePrice <= pos.takeProfit);
+        (isLong ? price >= pos.takeProfit : price <= pos.takeProfit);
       const hitSl =
         pos.stopLoss != null &&
-        (isLong ? livePrice <= pos.stopLoss : livePrice >= pos.stopLoss);
-      if (hitTp || hitSl) {
+        (isLong ? price <= pos.stopLoss : price >= pos.stopLoss);
+      const initSl = pos.initialStopLoss ?? pos.stopLoss;
+      const initialRisk =
+        initSl != null ? Math.abs(pos.entryPrice - initSl) : 0;
+      const beTriggerR = displayedConfig.strategyParams?.beTriggerR ?? 1.1;
+      const hitBe =
+        beTriggerR > 0 &&
+        !pos.breakevenActive &&
+        initialRisk > 0 &&
+        (isLong
+          ? price >= pos.entryPrice + initialRisk * beTriggerR
+          : price <= pos.entryPrice - initialRisk * beTriggerR);
+      if (hitTp || hitSl || hitBe) {
         setSimEpoch((e) => e + 1);
         return;
       }
@@ -463,27 +784,25 @@ export default function App() {
     const lim = simulation.limitOrders[0];
     if (!pos && lim) {
       const hitLimit =
-        lim.side === 'LONG'
-          ? livePrice <= lim.limitPrice
-          : livePrice >= lim.limitPrice;
+        lim.side === 'LONG' ? price <= lim.limitPrice : price >= lim.limitPrice;
       if (hitLimit) {
         setSimEpoch((e) => e + 1);
       }
     }
   }, [
-    activeConfig.isRunning,
+    displayedConfig.strategyParams?.beTriggerR,
+    displayedMarket.key,
+    displayedMarket.livePrice,
     activeKey,
-    candlesMarketKey,
-    livePrice,
     simulation.openPosition,
     simulation.limitOrders,
   ]);
 
   // Subtle equity flash when a new trade closes on the active session
   useEffect(() => {
-    if (candlesMarketKey !== activeKey) return;
+    if (!displayedMarket.key || displayedMarket.key !== activeKey) return;
     const count = simulation.tradeHistory.length;
-    const prevCount = prevTradeCountByKeyRef.current[activeKey];
+    const prevCount = prevTradeCountByKeyRef.current[displayedMarket.key];
     if (
       prevCount !== undefined &&
       count > prevCount &&
@@ -494,40 +813,52 @@ export default function App() {
         seq: (prev?.seq ?? 0) + 1,
       }));
     }
-    prevTradeCountByKeyRef.current[activeKey] = count;
-  }, [simulation.tradeHistory, activeKey, candlesMarketKey]);
+    prevTradeCountByKeyRef.current[displayedMarket.key] = count;
+  }, [simulation.tradeHistory, displayedMarket.key, activeKey]);
 
   const handleLoadMoreHistory = useCallback(() => {
+    const current = displayedMarketRef.current;
     if (
       loadingHistoryRef.current ||
-      reachedHistoryStartRef.current ||
-      candlesRef.current.length === 0 ||
-      candlesRef.current.length >= MAX_CANDLES_IN_MEMORY
+      !current.key ||
+      reachedHistoryStartByKeyRef.current[current.key] ||
+      current.candles.length === 0 ||
+      current.candles.length >= MAX_CANDLES_IN_MEMORY
     ) {
       return;
     }
 
-    const oldestTime = candlesRef.current[0].time;
-    const reqPair = activePair;
-    const reqTf = activeTimeframe;
+    const oldestTime = current.candles[0].time;
+    const reqPair = current.pair;
+    const reqTf = current.timeframe;
+    const reqKey = current.key;
     loadingHistoryRef.current = true;
     setIsLoadingMoreHistory(true);
 
     fetchOlderCandles(reqPair, reqTf, oldestTime, 500)
       .then((older) => {
         if (older.length === 0) {
-          reachedHistoryStartRef.current = true;
+          reachedHistoryStartByKeyRef.current[reqKey] = true;
           return;
         }
-        setCandles((prev) => {
-          if (prev.length === 0) return prev;
-          const firstExistingTime = prev[0].time;
+        setDisplayedMarket((prev) => {
+          if (prev.key !== reqKey || prev.candles.length === 0) return prev;
+          const firstExistingTime = prev.candles[0].time;
           const uniqueOlder = older.filter((c) => c.time < firstExistingTime);
           if (uniqueOlder.length === 0) {
-            reachedHistoryStartRef.current = true;
+            reachedHistoryStartByKeyRef.current[reqKey] = true;
             return prev;
           }
-          return [...uniqueOlder, ...prev];
+          const combined = [...uniqueOlder, ...prev.candles];
+          marketCacheRef.current.set(reqKey, {
+            pair: reqPair,
+            timeframe: reqTf,
+            candles: combined,
+            livePrice: prev.livePrice,
+            priceChange24h: prev.priceChange24h,
+            updatedAt: Date.now(),
+          });
+          return { ...prev, candles: combined };
         });
       })
       .catch(() => {
@@ -537,20 +868,32 @@ export default function App() {
         loadingHistoryRef.current = false;
         setIsLoadingMoreHistory(false);
       });
-  }, [activePair, activeTimeframe]);
+  }, []);
 
   const handleUpdateConfig = useCallback(
     (patch: Partial<AutoTradeConfig>) => {
+      let resolvedPatch = patch;
+      if (patch.strategyId) {
+        const labMatch = labRows.find((r) => r.strategyId === patch.strategyId);
+        if (labMatch) {
+          resolvedPatch = {
+            ...patch,
+            strategyParams: sanitizeStrategyParams(
+              labMatch.params,
+              patch.strategyId
+            ),
+          };
+        }
+      }
       setSessions((prev) => {
         const key = makeSessionKey(activePair, activeTimeframe);
         const cur =
           prev[key] ?? createDefaultSession(activePair, activeTimeframe);
-        if (cur.isRunning) return prev;
         return {
           ...prev,
           [key]: {
             ...cur,
-            ...patch,
+            ...resolvedPatch,
             pair: activePair,
             timeframe: activeTimeframe,
           },
@@ -558,11 +901,22 @@ export default function App() {
       });
       setSelectedTradeId(null);
     },
-    [activePair, activeTimeframe]
+    [activePair, activeTimeframe, labRows]
   );
 
-  const handleStartAutoTrade = useCallback(
-    (startTimestamp: number) => {
+  const handleJumpToSection = useCallback((sectionId: string) => {
+    const el = document.getElementById(sectionId);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, []);
+
+  const handleSelectLabStrategy = useCallback(
+    (
+      strategyId: StrategyId,
+      strategyParams: StrategyParams,
+      scrollToHistory = false
+    ) => {
       setSelectedTradeId(null);
       setFocusRequest(null);
       setSessions((prev) => {
@@ -575,193 +929,476 @@ export default function App() {
             ...cur,
             pair: activePair,
             timeframe: activeTimeframe,
-            startedAt: startTimestamp,
-            stoppedAt: null,
-            isRunning: true,
+            strategyId,
+            strategyParams: sanitizeStrategyParams(strategyParams, strategyId),
           },
         };
       });
+      setSimEpoch((e) => e + 1);
+      if (scrollToHistory) {
+        window.setTimeout(() => {
+          handleJumpToSection('trade-history-section');
+        }, 40);
+      }
     },
-    [activePair, activeTimeframe]
+    [activePair, activeTimeframe, handleJumpToSection]
   );
 
-  const handleStopAutoTrade = useCallback(() => {
-    const stopMs = Date.now() + serverTimeOffsetRef.current;
-    setSessions((prev) => {
-      const key = makeSessionKey(activePair, activeTimeframe);
-      const cur =
-        prev[key] ?? createDefaultSession(activePair, activeTimeframe);
-      return {
-        ...prev,
-        [key]: {
-          ...cur,
-          isRunning: false,
-          stoppedAt: stopMs,
-        },
-      };
-    });
-  }, [activePair, activeTimeframe]);
-
-  const handleResetCurrentSession = useCallback(() => {
-    setSelectedTradeId(null);
-    setFocusRequest(null);
-    setSessions((prev) => {
-      const key = makeSessionKey(activePair, activeTimeframe);
-      const cur =
-        prev[key] ?? createDefaultSession(activePair, activeTimeframe);
-      return {
-        ...prev,
-        [key]: {
-          ...cur,
-          startedAt: null,
-          stoppedAt: null,
-          isRunning: false,
-        },
-      };
-    });
-    setSimEpoch((e) => e + 1);
-  }, [activePair, activeTimeframe]);
+  const handleSelectStrategyById = useCallback(
+    (strategyId: StrategyId) => {
+      const labMatch = labRows.find((r) => r.strategyId === strategyId);
+      const nextParams =
+        labMatch?.params ??
+        STRATEGY_MAP[strategyId]?.defaultParams ??
+        DEFAULT_STRATEGY_PARAMS;
+      handleSelectLabStrategy(strategyId, nextParams, false);
+    },
+    [labRows, handleSelectLabStrategy]
+  );
 
   const handleFocusTrade = useCallback((trade: ClosedTrade) => {
+    setShowHistory(true);
     setSelectedTradeId(trade.id);
     setFocusRequest((prev) => ({ trade, seq: (prev?.seq ?? 0) + 1 }));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
-  const activePairPrice =
-    livePrice > 0 ? livePrice : (candles[candles.length - 1]?.close ?? 0);
+  const handleAddToLiveTest = useCallback(
+    (
+      strategyId: StrategyId,
+      strategyParams: StrategyParams,
+      wasTuned?: boolean
+    ) => {
+      const currentMarket = displayedMarketRef.current;
+      const seedMarket =
+        currentMarket.pair === activePair &&
+        currentMarket.timeframe === activeTimeframe &&
+        currentMarket.candles.length >= 45
+          ? {
+              candles: currentMarket.candles,
+              livePrice: currentMarket.livePrice,
+              priceChange24h: currentMarket.priceChange24h,
+            }
+          : undefined;
 
-  const livePricesMap = useMemo(
-    () => ({ [activePair]: activePairPrice }),
-    [activePair, activePairPrice]
+      const { bot } = liveTest.addBot(
+        {
+          pair: activePair,
+          timeframe: activeTimeframe,
+          strategyId,
+          strategyParams,
+          wasTuned,
+          startingCapital: activeConfig.startingCapital,
+          sizePercent: activeConfig.sizePercent,
+          leverage: activeConfig.leverage,
+          feeRate: activeConfig.feeRate,
+          slippageRate: activeConfig.slippageRate,
+        },
+        seedMarket
+      );
+
+      setHighlightBotId(bot.id);
+      setActivePage('live');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      window.setTimeout(() => {
+        setHighlightBotId((prev) => (prev === bot.id ? null : prev));
+      }, 3200);
+    },
+    [activePair, activeTimeframe, activeConfig, liveTest]
   );
 
-  return (
-    <div className="min-h-screen lg:h-screen flex flex-col bg-[#0B0F17] text-slate-100 lg:overflow-hidden">
-      {/* Top Bar: Strict 3-Zone Contract */}
-      <header className="h-[52px] shrink-0 flex items-center justify-between gap-8 px-5 border-b border-slate-800/90 bg-[#0E131E]">
-        {/* Zone 1: Single text wordmark */}
-        <a
-          href="#top"
-          onClick={(e) => e.preventDefault()}
-          className="text-base font-bold tracking-tight text-slate-50 whitespace-nowrap shrink-0"
-        >
-          PaperPulse
-        </a>
+  const handleInspectBotOnChart = useCallback(
+    (bot: LiveTestBot) => {
+      const nextKey = makeSessionKey(bot.pair, bot.timeframe);
+      setLabRows([]);
+      setSelectedTradeId(null);
+      setFocusRequest(null);
+      setSessions((prev) => {
+        const cur = prev[nextKey] ?? createDefaultSession(bot.pair, bot.timeframe);
+        return {
+          ...prev,
+          [nextKey]: {
+            ...cur,
+            pair: bot.pair,
+            timeframe: bot.timeframe,
+            startingCapital: bot.startingCapital,
+            sizePercent: bot.sizePercent,
+            leverage: bot.leverage,
+            feeRate: bot.feeRate,
+            slippageRate: bot.slippageRate,
+            strategyId: bot.strategyId,
+            strategyParams: sanitizeStrategyParams(
+              bot.strategyParams,
+              bot.strategyId
+            ),
+          },
+        };
+      });
+      setActivePair(bot.pair);
+      setActiveTimeframe(bot.timeframe);
+      applyCachedSwitchIfAvailable(bot.pair, bot.timeframe);
+      setSimEpoch((e) => e + 1);
+      setActivePage('lab');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [applyCachedSwitchIfAvailable]
+  );
 
-        {/* Zone 2: 4 clean single-line live market links (always clickable; dot shows active running Auto Trade) */}
-        <nav
-          aria-label="Live Markets"
-          className="flex items-center gap-6 overflow-x-auto no-scrollbar"
-        >
-          {MARKET_PAIRS.map((pairCfg) => {
-            const isActive = activePair === pairCfg.id;
-            const hasRunningBot = runningPairsSet.has(pairCfg.id);
-            return (
+  const displayedPrice =
+    displayedMarket.livePrice > 0
+      ? displayedMarket.livePrice
+      : (displayedMarket.candles[displayedMarket.candles.length - 1]?.close ?? 0);
+
+  const livePricesMap = useMemo(
+    () => ({ [displayedMarket.pair]: displayedPrice }),
+    [displayedMarket.pair, displayedPrice]
+  );
+
+  const latestSignal = simulation.latestSignal;
+  const globalOpenStats =
+    simulation.openPosition && displayedPrice > 0
+      ? calculateUnrealizedPnl(simulation.openPosition, displayedPrice)
+      : null;
+  const globalLiveEquity = Math.max(
+    0,
+    simulation.balance + (globalOpenStats?.pnl ?? 0)
+  );
+  const globalNetProfit = globalLiveEquity - simulation.startingCapital;
+  const globalNetProfitPct =
+    simulation.startingCapital > 0
+      ? (globalNetProfit / simulation.startingCapital) * 100
+      : 0;
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#080C14] text-slate-100">
+      {/* Clean Unified Single-Row Sticky Top Bar */}
+      <header className="sticky top-0 z-40 shrink-0 border-b border-slate-800/80 bg-[#0B101A]/95 backdrop-blur-sm">
+        <div className="max-w-[1680px] w-full mx-auto min-h-14 py-2 px-3 sm:px-5 flex flex-wrap lg:flex-nowrap items-center justify-between gap-x-3 gap-y-2">
+          {/* Left: Top-Level 2-Page Switch + Contextual Market Pair & Live Price */}
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <nav
+              aria-label="Primary Workspace"
+              className="flex items-center bg-[#080C14] border border-slate-800 rounded-lg p-0.5 shrink-0"
+            >
               <button
-                key={pairCfg.id}
                 type="button"
-                onClick={() => setActivePair(pairCfg.id)}
-                className={`relative flex items-center gap-1.5 py-3.5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  isActive
-                    ? 'text-slate-50'
+                onClick={() => setActivePage('lab')}
+                className={`h-7 px-2.5 inline-flex items-center gap-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  activePage === 'lab'
+                    ? 'bg-slate-700/90 text-white'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                <span>{pairCfg.id}</span>
-                {hasRunningBot && (
+                <FlaskConical className="w-3.5 h-3.5 text-sky-400" />
+                <span>Strategy Lab</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActivePage('live')}
+                className={`h-7 px-2.5 inline-flex items-center gap-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  activePage === 'live'
+                    ? 'bg-slate-700/90 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {liveTest.portfolio.activeBotsCount > 0 ? (
                   <span
                     aria-hidden="true"
                     className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"
                   />
+                ) : (
+                  <Radio className="w-3.5 h-3.5 text-emerald-400" />
                 )}
-                {isActive && (
-                  <span className="absolute inset-x-0 bottom-0 h-0.5 bg-emerald-400" />
+                <span>Live Test</span>
+                {liveTest.bots.length > 0 && (
+                  <span className="font-mono text-[11px] tabular-nums text-emerald-300">
+                    {liveTest.bots.length}
+                  </span>
                 )}
               </button>
-            );
-          })}
-        </nav>
+            </nav>
 
-        {/* Zone 3: 1 primary action (resets active pair + timeframe session) */}
-        <div className="flex items-center shrink-0">
-          <button
-            type="button"
-            onClick={handleResetCurrentSession}
-            className="px-3.5 py-1.5 text-xs font-semibold text-slate-100 bg-[#182234] hover:bg-slate-700 border border-slate-700 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            {t.resetSession}
-          </button>
+            {activePage === 'lab' && (
+              <>
+                <span
+                  aria-hidden="true"
+                  className="hidden sm:inline-block h-4 w-px bg-slate-800 shrink-0"
+                />
+
+                <MarketPairPicker
+                  activePair={activePair}
+                  runningPairs={liveTest.runningPairs}
+                  onSelectPair={handleSelectPair}
+                />
+
+                <span
+                  aria-hidden="true"
+                  className="hidden sm:inline-block h-4 w-px bg-slate-800 shrink-0"
+                />
+
+                <div className="flex items-baseline gap-2 min-w-0">
+                  <span className="font-mono text-sm sm:text-base font-bold tracking-tight text-slate-50 tabular-nums whitespace-nowrap">
+                    {displayedPrice > 0
+                      ? formatPrice(displayedPrice, displayedMarket.pair)
+                      : '—'}
+                  </span>
+                  {displayedPrice > 0 && (
+                    <span
+                      className={`font-mono text-xs font-medium tabular-nums whitespace-nowrap ${
+                        displayedMarket.priceChange24h >= 0
+                          ? 'text-emerald-400'
+                          : 'text-rose-400'
+                      }`}
+                    >
+                      {displayedMarket.priceChange24h >= 0 ? '▲' : '▼'}{' '}
+                      {formatPercent(displayedMarket.priceChange24h)}
+                    </span>
+                  )}
+                  <span className="hidden 2xl:flex items-center gap-1.5 text-[11px] font-medium text-slate-500 whitespace-nowrap">
+                    <span
+                      aria-hidden="true"
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        feedStatus === 'live'
+                          ? 'bg-emerald-400'
+                          : feedStatus === 'polling'
+                            ? 'bg-amber-400'
+                            : feedStatus === 'error'
+                              ? 'bg-rose-500'
+                              : 'bg-slate-500'
+                      }`}
+                    />
+                    <span>
+                      {feedStatus === 'live'
+                        ? t.liveFeed
+                        : feedStatus === 'polling'
+                          ? t.pollingFeed
+                          : t.connectingFeed}
+                    </span>
+                  </span>
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* Center: Unified Timeframe Switcher (Strategy Lab only) */}
+          {activePage === 'lab' && (
+            <div
+              role="group"
+              aria-label="Timeframe"
+              className="order-3 lg:order-2 flex items-center bg-[#080C14] border border-slate-800 rounded-lg p-0.5 max-w-full overflow-x-auto no-scrollbar shrink-0"
+            >
+              {TIMEFRAMES.map((tf) => (
+                <button
+                  key={tf.id}
+                  type="button"
+                  onClick={() => handleSelectTimeframe(tf.id)}
+                  className={`flex items-center gap-1 px-2 lg:px-2.5 py-1 text-[11px] lg:text-xs font-mono font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    activeTimeframe === tf.id
+                      ? 'bg-slate-700/90 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <span>{tf.label}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Right: Contextual Equity Readout */}
+          <div className="order-2 lg:order-3 flex items-center gap-2.5 text-xs font-mono tabular-nums whitespace-nowrap shrink-0">
+            {activePage === 'lab' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleJumpToSection('trade-history-section')}
+                  title="Jump to Trade History"
+                  className="flex items-center gap-1.5 text-slate-300 hover:text-white transition-colors cursor-pointer"
+                >
+                  <span className="hidden xl:inline font-sans text-[11px] text-slate-500">
+                    Equity
+                  </span>
+                  <span className="font-semibold text-slate-100">
+                    {formatCurrency(globalLiveEquity)}
+                  </span>
+                  <span
+                    className={
+                      globalNetProfit > 0
+                        ? 'text-emerald-400'
+                        : globalNetProfit < 0
+                          ? 'text-rose-400'
+                          : 'text-slate-500'
+                    }
+                  >
+                    ({formatPercent(globalNetProfitPct)})
+                  </span>
+                </button>
+
+                {simulation.openPosition && globalOpenStats && (
+                  <button
+                    type="button"
+                    onClick={() => handleJumpToSection('trade-history-section')}
+                    className="hidden sm:flex items-center gap-1.5 px-2 py-1 rounded-md border border-slate-700/80 bg-[#131C2E] hover:border-slate-600 transition-colors cursor-pointer"
+                  >
+                    <span
+                      className={`font-semibold ${
+                        simulation.openPosition.side === 'LONG'
+                          ? 'text-emerald-400'
+                          : 'text-rose-400'
+                      }`}
+                    >
+                      {simulation.openPosition.side}
+                    </span>
+                    <span
+                      className={
+                        globalOpenStats.pnl >= 0
+                          ? 'text-emerald-400'
+                          : 'text-rose-400'
+                      }
+                    >
+                      {formatCurrency(globalOpenStats.pnl, true)}
+                    </span>
+                  </button>
+                )}
+              </>
+            ) : liveTest.bots.length > 0 ? (
+              <div className="flex items-center gap-2 text-slate-300">
+                <span className="hidden sm:inline font-sans text-[11px] text-slate-500">
+                  Portfolio
+                </span>
+                <span className="font-semibold text-slate-100">
+                  {formatCurrency(liveTest.portfolio.totalLiveEquity)}
+                </span>
+                <span
+                  className={
+                    liveTest.portfolio.totalNetProfit > 0
+                      ? 'text-emerald-400'
+                      : liveTest.portfolio.totalNetProfit < 0
+                        ? 'text-rose-400'
+                        : 'text-slate-500'
+                  }
+                >
+                  ({formatPercent(liveTest.portfolio.totalNetProfitPct)})
+                </span>
+              </div>
+            ) : null}
+
+            <PWAInstallButton />
+          </div>
         </div>
       </header>
 
-      {/* Main Workspace */}
-      <main className="flex-1 flex flex-col min-h-0">
-        {/* Compact Capital Amount Strip Directly Above Chart */}
-        <CapitalSummaryBar
-          positionMarkPrice={activePairPrice}
-          startingCapital={simulation.startingCapital}
-          balance={simulation.balance}
-          openPosition={simulation.openPosition}
-          tradeHistory={simulation.tradeHistory}
-          lastClosedFlash={lastClosedFlash}
-          t={t}
-        />
+      {/* Main Workspace: Strategy Lab (kept mounted for instant tab switching) & Live Test Page */}
+      <main className="flex-1 max-w-[1680px] w-full mx-auto px-3 sm:px-5 py-4 pb-10">
+        {/* Page 1: Strategy Lab */}
+        <div className={activePage === 'lab' ? 'space-y-4' : 'hidden'}>
+          {/* Primary Above-the-Fold Split: Live Chart (Left) + Unified Strategy Lab & Settings (Right) */}
+          <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_384px] xl:grid-cols-[minmax(0,1fr)_412px] gap-4 items-stretch">
+            {/* Left Focal Anchor: Live Candlestick Chart */}
+            <section
+              aria-label="Live Candlestick Chart"
+              className="bg-[#0E1420] border border-slate-800/80 rounded-xl overflow-hidden flex flex-col min-w-0"
+            >
+              <ChartToolbar
+                config={activeConfig}
+                latestSignal={latestSignal}
+                showSmc={showSmc}
+                onToggleSmc={() => setShowSmc((v) => !v)}
+                showHistory={showHistory}
+                onToggleHistory={() => setShowHistory((v) => !v)}
+                showEma={showEma}
+                onToggleEma={() => setShowEma((v) => !v)}
+                t={t}
+              />
+              <div className="flex-1 min-h-[420px] sm:min-h-[520px] lg:min-h-[600px] flex flex-col min-w-0">
+                <TradingChart
+                  marketKey={displayedMarket.key}
+                  pair={displayedMarket.pair}
+                  timeframe={displayedMarket.timeframe}
+                  strategyId={activeConfig.strategyId}
+                  strategyParams={activeConfig.strategyParams}
+                  candles={displayedMarket.candles}
+                  livePrice={displayedPrice}
+                  showSmc={showSmc}
+                  showHistory={showHistory}
+                  showEma={showEma}
+                  isLoading={isInitialLoading}
+                  isSwitching={isSwitchingMarket}
+                  isLoadingMoreHistory={isLoadingMoreHistory}
+                  onLoadMoreHistory={handleLoadMoreHistory}
+                  errorMessage={feedError}
+                  onRetryFeed={() => setReloadSeq((n) => n + 1)}
+                  autoStartTime={simulation.fromTime}
+                  openPosition={simulation.openPosition}
+                  limitOrders={simulation.limitOrders}
+                  closedTrades={simulation.tradeHistory}
+                  selectedTradeId={selectedTradeId}
+                  focusRequest={focusRequest}
+                  onSelectTrade={setSelectedTradeId}
+                  t={t}
+                />
+              </div>
+            </section>
 
-        {/* Full-Width Live Candlestick Chart + Independent ML+SMC Auto-Trade Control Bar */}
-        <div className="flex-1 flex flex-col min-w-0 min-h-[420px] lg:min-h-0">
-          <TradingChart
-            pair={activePair}
-            timeframe={activeTimeframe}
-            runningTimeframes={runningTimeframesForActivePair}
-            onChangeTimeframe={setActiveTimeframe}
-            candles={candles}
-            livePrice={activePairPrice}
-            priceChange24h={priceChange24h}
-            feedStatus={feedStatus}
-            isLoading={isLoadingCandles}
-            isLoadingMoreHistory={isLoadingMoreHistory}
-            onLoadMoreHistory={handleLoadMoreHistory}
-            errorMessage={feedError}
-            onRetryFeed={() => setReloadSeq((n) => n + 1)}
-            autoStartTime={activeConfig.startedAt}
+            {/* Right Unified Cockpit: Live KPIs + Simulation Settings + Ranked 5-Strategy Lab */}
+            <StrategyLabSidebar
+              candles={displayedMarket.candles}
+              livePrice={displayedPrice}
+              config={activeConfig}
+              startingCapital={simulation.startingCapital}
+              balance={simulation.balance}
+              openPosition={simulation.openPosition}
+              tradeHistory={simulation.tradeHistory}
+              lastClosedFlash={lastClosedFlash}
+              candleRange={candleRange}
+              onChangeCandleRange={setCandleRange}
+              onUpdateConfig={handleUpdateConfig}
+              onSelectStrategy={handleSelectLabStrategy}
+              liveTestBots={liveTest.bots}
+              onAddToLiveTest={handleAddToLiveTest}
+              onLabResultsChange={setLabRows}
+              t={t}
+            />
+          </div>
+
+          {/* Per-Strategy Trade History: Directly Beneath Chart + Strategy Lab */}
+          <TradeHistoryTable
+            activeStrategyId={activeConfig.strategyId}
+            labRows={labRows}
+            onSelectStrategyId={handleSelectStrategyById}
             openPosition={simulation.openPosition}
             limitOrders={simulation.limitOrders}
-            closedTrades={simulation.tradeHistory}
+            livePrices={livePricesMap}
+            positionMarkPrice={displayedPrice}
+            trades={simulation.tradeHistory}
             selectedTradeId={selectedTradeId}
-            focusRequest={focusRequest}
-            onSelectTrade={setSelectedTradeId}
-            language={language}
-            onToggleLanguage={() =>
-              setLanguage((l) => (l === 'en' ? 'mm' : 'en'))
-            }
-            t={t}
-          />
-
-          <AutoTradeBar
-            config={activeConfig}
-            latestSignal={simulation.latestSignal}
-            evaluatedBars={simulation.evaluatedBars}
-            isSyncing={isSyncingRange || isLoadingCandles}
-            onUpdateConfig={handleUpdateConfig}
-            onStartAutoTrade={handleStartAutoTrade}
-            onStopAutoTrade={handleStopAutoTrade}
-            onSyncNow={() => setReloadSeq((n) => n + 1)}
+            onFocusTrade={handleFocusTrade}
             t={t}
           />
         </div>
 
-        {/* Bottom Full-Width Auto Trade History for the Active Pair + Timeframe */}
-        <TradeHistoryTable
-          openPosition={simulation.openPosition}
-          limitOrders={simulation.limitOrders}
-          livePrices={livePricesMap}
-          positionMarkPrice={activePairPrice}
-          trades={simulation.tradeHistory}
-          selectedTradeId={selectedTradeId}
-          onFocusTrade={handleFocusTrade}
-          t={t}
-        />
+        {/* Page 2: Multi-Pair Live Test Portfolio */}
+        {activePage === 'live' && (
+          <LiveTestPage
+            portfolio={liveTest.portfolio}
+            feedStatus={liveTest.feedStatus}
+            isSyncing={liveTest.isSyncing}
+            highlightBotId={highlightBotId}
+            onToggleBot={liveTest.toggleBotRunning}
+            onPauseAll={liveTest.pauseAllBots}
+            onResumeAll={liveTest.resumeAllBots}
+            onResetBot={liveTest.resetBot}
+            onRemoveBot={liveTest.removeBot}
+            onSyncAll={liveTest.syncAllNow}
+            onGoToLab={() => {
+              setActivePage('lab');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onInspectBotOnChart={handleInspectBotOnChart}
+          />
+        )}
       </main>
+
+      <OfflineIndicator />
     </div>
   );
 }

@@ -9,8 +9,8 @@
   html,
   body,
   #root {
-    height: 100%;
-    background-color: #0b0f17;
+    min-height: 100%;
+    background-color: #080c14;
     color: #f1f5f9;
     font-family: var(--font-sans);
   }
@@ -27,7 +27,7 @@
 }
 
 ::-webkit-scrollbar-track {
-  background: #0b0f17;
+  background: #080c14;
 }
 
 ::-webkit-scrollbar-thumb {
@@ -37,4 +37,17 @@
 
 ::-webkit-scrollbar-thumb:hover {
   background: #334155;
+}
+
+@keyframes chart-loading-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(350%);
+  }
+}
+
+.chart-loading-bar {
+  animation: chart-loading-slide 1.1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }

@@ -1,6 +1,8 @@
-export type PairId = 'BTC/USDT' | 'ETH/USDT' | 'SOL/USDT' | 'PAXG/USDT';
+export type PairId = string; // e.g. 'BTC/USDT', 'ETH/USDT', 'XRP/USDT', 'PEPE/USDT'
 
-export type Timeframe = '1m' | '5m' | '15m' | '1h';
+export type Timeframe = '1m' | '5m' | '15m' | '1h' | '4h' | '1d';
+
+export type CandleRangeOption = 0 | 100 | 300 | 500 | 1000;
 
 export type TradeSide = 'LONG' | 'SHORT';
 
@@ -8,11 +10,14 @@ export type Language = 'en' | 'mm';
 
 export type FeedStatus = 'connecting' | 'live' | 'polling' | 'error';
 
+export type MarketCategory = 'major' | 'alt' | 'defi' | 'meme' | 'gold';
+
 export interface MarketPairConfig {
   id: PairId;
   symbol: string; // Binance symbol e.g. BTCUSDT
   name: string;
   decimals: number;
+  category?: MarketCategory;
 }
 
 export interface Candle {
@@ -79,6 +84,32 @@ export interface SmcOverlayData {
   liquiditySweeps: SmcLiquiditySweep[];
 }
 
+export interface StrategyChartMarker {
+  index: number;
+  time: number;
+  price: number;
+  side: 'BULL' | 'BEAR';
+  label: string;
+}
+
+export interface StrategyChartOverlayData {
+  strategyId: StrategyId;
+  smc: SmcOverlayData | null;
+  ema20: number[];
+  ema50: number[];
+  donchianHigh: number[];
+  donchianLow: number[];
+  bbUpper: number[];
+  bbMid: number[];
+  bbLower: number[];
+  rsi: number[];
+  adx: number[];
+  currentRegime: 'TRENDING' | 'RANGING';
+  currentAdx: number;
+  adxThreshold: number;
+  markers: StrategyChartMarker[];
+}
+
 export interface LimitOrder {
   id: string;
   pair: PairId;
@@ -109,10 +140,15 @@ export interface OpenPosition {
   entryFee: number; // fee paid on open
   takeProfit?: number | null;
   stopLoss?: number | null;
+  initialStopLoss?: number | null;
+  breakevenActive?: boolean;
+  trailingActive?: boolean;
 }
 
 export type ClosedTradeReason =
   | 'TAKE_PROFIT'
+  | 'TRAILING_STOP'
+  | 'BREAKEVEN'
   | 'STOP_LOSS'
   | 'STOP_OUT'
   | 'REVERSE'
@@ -141,6 +177,44 @@ export interface ClosedTrade {
   closedReason: ClosedTradeReason;
 }
 
+export type StrategyId =
+  | 'smc_ml_v2'
+  | 'smc_sniper'
+  | 'trend_breakout'
+  | 'mean_reversion'
+  | 'regime_adaptive';
+
+export interface StrategyParams {
+  rrTarget: number; // e.g. 1.8, 2.3, 2.9
+  beTriggerR: number; // 0 = disabled, 1.0 or 1.2
+  useTrailing: boolean;
+  adxMin: number; // 14, 18, 22
+  strictConfluence: boolean;
+}
+
+export type LabRobustness = 'Strong' | 'Mixed' | 'Weak';
+
+export interface StrategyLabBenchmarkRow {
+  id: string;
+  label: string;
+  strategyId: StrategyId;
+  params: StrategyParams;
+  paramSummary: string;
+  finalEquity: number;
+  netProfitUsd: number;
+  totalReturnPct: number;
+  inSampleReturnPct: number;
+  outOfSampleReturnPct: number;
+  winRate: number;
+  profitFactor: number | null;
+  maxDrawdownPct: number;
+  totalTrades: number;
+  oosTrades: number;
+  robustness: LabRobustness;
+  compositeScore: number;
+  wasTuned?: boolean;
+}
+
 export interface AutoTradeConfig {
   pair: PairId;
   timeframe: Timeframe;
@@ -149,6 +223,8 @@ export interface AutoTradeConfig {
   leverage: number;
   feeRate: number;
   slippageRate: number;
+  strategyId: StrategyId;
+  strategyParams: StrategyParams;
   startedAt: number | null; // UTC ms when auto-trading began
   stoppedAt: number | null; // null while active; UTC ms when stopped
   isRunning: boolean;
@@ -170,6 +246,11 @@ export interface AutoTradeSignalSummary {
   };
   smcContext: {
     trend: 'BULLISH' | 'BEARISH' | 'RANGING';
+    htfTrend?: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+    regime?: 'TRENDING' | 'CHOP';
+    adx?: number;
+    confluenceCount?: number;
+    filterNote?: string | null;
     zone: 'DISCOUNT' | 'PREMIUM' | 'EQUILIBRIUM';
     latestStructure: string | null;
     activeZoneLabel: string | null;
@@ -190,3 +271,65 @@ export interface AutoTradeSimulationResult {
   fromTime: number;
   toTime: number;
 }
+
+export interface LiveTestBot {
+  id: string;
+  pair: PairId;
+  timeframe: Timeframe;
+  strategyId: StrategyId;
+  strategyParams: StrategyParams;
+  wasTuned?: boolean;
+  startingCapital: number;
+  sizePercent: number;
+  leverage: number;
+  feeRate: number;
+  slippageRate: number;
+  startedAt: number; // UTC ms when live forward test started
+  stoppedAt: number | null; // null while running; UTC ms when paused
+  isRunning: boolean;
+  createdAt: number;
+}
+
+export interface LiveTestClosedTrade extends ClosedTrade {
+  botId: string;
+  strategyId: StrategyId;
+  timeframe: Timeframe;
+}
+
+export interface LiveTestOpenPositionItem {
+  bot: LiveTestBot;
+  position: OpenPosition;
+  livePrice: number;
+  unrealizedPnl: number;
+  unrealizedPnlPct: number;
+}
+
+export interface LiveTestLimitOrderItem {
+  bot: LiveTestBot;
+  order: LimitOrder;
+  livePrice: number;
+}
+
+export interface LiveTestBotRuntime {
+  bot: LiveTestBot;
+  isLoading: boolean;
+  error: string | null;
+  livePrice: number;
+  priceChange24h: number;
+  balance: number;
+  liveEquity: number;
+  unrealizedPnl: number;
+  unrealizedPnlPct: number;
+  netProfit: number;
+  netProfitPct: number;
+  wins: number;
+  losses: number;
+  winRate: number;
+  maxDrawdownPct: number;
+  openPosition: OpenPosition | null;
+  limitOrders: LimitOrder[];
+  tradeHistory: LiveTestClosedTrade[];
+  latestSignal: AutoTradeSignalSummary | null;
+  evaluatedBars: number;
+}
+
