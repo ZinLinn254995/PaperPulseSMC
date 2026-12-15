@@ -648,7 +648,7 @@ export function useLiveTestPortfolio() {
         if (ddUsd > botMaxDdUsd) botMaxDdUsd = ddUsd;
       }
 
-      const liveEquity = Math.max(0, balance + allocatedMargin + unrealizedPnl);
+      const liveEquity = Math.max(0, balance + unrealizedPnl);
       if (liveEquity > botPeakEq) botPeakEq = liveEquity;
       const liveDdUsd = Math.max(0, botPeakEq - liveEquity);
       const liveDdPct = botPeakEq > 0 ? (liveDdUsd / botPeakEq) * 100 : 0;

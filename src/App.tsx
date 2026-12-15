@@ -712,6 +712,11 @@ export default function App() {
     activeConfig,
   ]);
 
+  const displayedCandleCount = displayedMarket.candles.length;
+  const displayedFirstCandleTime = displayedMarket.candles[0]?.time ?? 0;
+  const displayedLastCandleTime =
+    displayedMarket.candles[displayedCandleCount - 1]?.time ?? 0;
+
   // Deterministic client-side simulation synced 1-to-1 with Strategy Lab's exact window
   const simulation: AutoTradeSimulationResult = useMemo(() => {
     const nowMs = Date.now() + serverTimeOffsetRef.current;
@@ -745,7 +750,15 @@ export default function App() {
       nowMs,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [displayedConfig, displayedMarket.key, candleRange, simEpoch]);
+  }, [
+    displayedConfig,
+    displayedMarket.key,
+    displayedCandleCount,
+    displayedFirstCandleTime,
+    displayedLastCandleTime,
+    candleRange,
+    simEpoch,
+  ]);
 
   // Real-time intra-candle TP / SL / Limit Fill detection on live ticks
   useEffect(() => {
@@ -956,6 +969,55 @@ export default function App() {
     [labRows, handleSelectLabStrategy]
   );
 
+  // Keep active strategy params 100% synced with Strategy Lab's benchmark (including Auto-Tune)
+  const handleLabResultsChange = useCallback(
+    (rows: StrategyLabBenchmarkRow[], resultMarketKey: string) => {
+      if (!resultMarketKey || resultMarketKey !== displayedMarketRef.current.key) {
+        return;
+      }
+      setLabRows(rows);
+      if (rows.length === 0) return;
+
+      const market = displayedMarketRef.current;
+      setSessions((prev) => {
+        const cur =
+          prev[resultMarketKey] ??
+          createDefaultSession(market.pair, market.timeframe);
+        const match =
+          rows.find((r) => r.strategyId === cur.strategyId) ?? rows[0];
+        if (!match) return prev;
+
+        const nextParams = sanitizeStrategyParams(
+          match.params,
+          match.strategyId
+        );
+        const sameStrategy = cur.strategyId === match.strategyId;
+        const sameParams =
+          Math.abs(cur.strategyParams.rrTarget - nextParams.rrTarget) < 0.01 &&
+          Math.abs(cur.strategyParams.beTriggerR - nextParams.beTriggerR) < 0.01 &&
+          cur.strategyParams.useTrailing === nextParams.useTrailing &&
+          cur.strategyParams.adxMin === nextParams.adxMin &&
+          cur.strategyParams.strictConfluence === nextParams.strictConfluence;
+
+        if (sameStrategy && sameParams && prev[resultMarketKey]) {
+          return prev;
+        }
+
+        return {
+          ...prev,
+          [resultMarketKey]: {
+            ...cur,
+            pair: market.pair,
+            timeframe: market.timeframe,
+            strategyId: match.strategyId,
+            strategyParams: nextParams,
+          },
+        };
+      });
+    },
+    []
+  );
+
   const handleFocusTrade = useCallback((trade: ClosedTrade) => {
     setShowHistory(true);
     setSelectedTradeId(trade.id);
@@ -998,8 +1060,6 @@ export default function App() {
       );
 
       setHighlightBotId(bot.id);
-      setActivePage('live');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
       window.setTimeout(() => {
         setHighlightBotId((prev) => (prev === bot.id ? null : prev));
       }, 3200);
@@ -1247,7 +1307,7 @@ export default function App() {
               className="bg-[#0E1420] border border-slate-800/80 rounded-xl overflow-hidden flex flex-col min-w-0"
             >
               <ChartToolbar
-                config={activeConfig}
+                config={displayedConfig}
                 latestSignal={latestSignal}
                 showSmc={showSmc}
                 onToggleSmc={() => setShowSmc((v) => !v)}
@@ -1262,8 +1322,8 @@ export default function App() {
                   marketKey={displayedMarket.key}
                   pair={displayedMarket.pair}
                   timeframe={displayedMarket.timeframe}
-                  strategyId={activeConfig.strategyId}
-                  strategyParams={activeConfig.strategyParams}
+                  strategyId={displayedConfig.strategyId}
+                  strategyParams={displayedConfig.strategyParams}
                   candles={displayedMarket.candles}
                   livePrice={displayedPrice}
                   showSmc={showSmc}
@@ -1289,9 +1349,13 @@ export default function App() {
 
             {/* Right Unified Cockpit: Live KPIs + Simulation Settings + Ranked 5-Strategy Lab */}
             <StrategyLabSidebar
+              marketKey={displayedMarket.key}
+              expectedMarketKey={activeKey}
+              isMarketLoading={isInitialLoading || isSwitchingMarket}
               candles={displayedMarket.candles}
               livePrice={displayedPrice}
               config={activeConfig}
+              displayedConfig={displayedConfig}
               startingCapital={simulation.startingCapital}
               balance={simulation.balance}
               openPosition={simulation.openPosition}
@@ -1305,14 +1369,14 @@ export default function App() {
               onSelectStrategy={handleSelectLabStrategy}
               liveTestBots={liveTest.bots}
               onAddToLiveTest={handleAddToLiveTest}
-              onLabResultsChange={setLabRows}
+              onLabResultsChange={handleLabResultsChange}
               t={t}
             />
           </div>
 
           {/* Per-Strategy Trade History: Directly Beneath Chart + Strategy Lab */}
           <TradeHistoryTable
-            activeStrategyId={activeConfig.strategyId}
+            activeStrategyId={displayedConfig.strategyId}
             labRows={labRows}
             onSelectStrategyId={handleSelectStrategyById}
             openPosition={simulation.openPosition}

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -35,13 +35,16 @@ import {
   StrategyLabRunOutput,
   runSmartStrategyLab,
 } from '../engine/strategyLab';
-import { fetchCandlesInRange } from '../services/liveMarketFeed';
 import { Translations } from '../i18n/translations';
 
 interface StrategyLabSidebarProps {
+  marketKey: string;
+  expectedMarketKey: string;
+  isMarketLoading?: boolean;
   candles: Candle[];
   livePrice: number;
   config: AutoTradeConfig;
+  displayedConfig: AutoTradeConfig;
   startingCapital: number;
   balance: number;
   openPosition: OpenPosition | null;
@@ -63,7 +66,10 @@ interface StrategyLabSidebarProps {
     params: StrategyParams,
     wasTuned?: boolean
   ) => void;
-  onLabResultsChange?: (rows: StrategyLabBenchmarkRow[]) => void;
+  onLabResultsChange?: (
+    rows: StrategyLabBenchmarkRow[],
+    marketKey: string
+  ) => void;
   t: Translations;
 }
 
@@ -133,9 +139,13 @@ function getRatingInfo(
 }
 
 export const StrategyLabSidebar: React.FC<StrategyLabSidebarProps> = ({
+  marketKey,
+  expectedMarketKey,
+  isMarketLoading = false,
   candles,
   livePrice,
   config,
+  displayedConfig,
   startingCapital,
   balance,
   openPosition,
@@ -160,7 +170,17 @@ export const StrategyLabSidebar: React.FC<StrategyLabSidebarProps> = ({
   const [showDetails, setShowDetails] = useState<boolean>(false);
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [result, setResult] = useState<StrategyLabRunOutput | null>(null);
+  const [labState, setLabState] = useState<{
+    marketKey: string;
+    output: StrategyLabRunOutput;
+  } | null>(null);
+  const runIdRef = useRef<number>(0);
+
+  const isMarketSynced = Boolean(marketKey) && marketKey === expectedMarketKey;
+  const result =
+    labState && isMarketSynced && labState.marketKey === marketKey
+      ? labState.output
+      : null;
 
   useEffect(() => {
     setCapitalText(String(config.startingCapital));
@@ -171,6 +191,8 @@ export const StrategyLabSidebar: React.FC<StrategyLabSidebarProps> = ({
     TIMEFRAMES.find((item) => item.id === config.timeframe)?.label ??
     config.timeframe;
   const effectiveRange = candleRange > 0 ? candleRange : 300;
+  const firstCandleTime = candles[0]?.time ?? 0;
+  const lastCandleTime = candles[candles.length - 1]?.time ?? 0;
 
   // Live performance KPIs for the currently selected strategy
   const liveStats = useMemo(() => {
@@ -254,79 +276,80 @@ export const StrategyLabSidebar: React.FC<StrategyLabSidebarProps> = ({
     };
   }, [tradeHistory, startingCapital, liveEquity, openPosition]);
 
-  // Strategy Lab live benchmark runner (all 5 strategies)
+  // Strategy Lab live benchmark runner (all 5 strategies on the exact displayed candles)
   const executeLab = useCallback(
-    async (nextAutoTune: boolean) => {
+    (nextAutoTune: boolean) => {
+      if (!isMarketSynced || candles.length < 45) {
+        setIsRunning(false);
+        return;
+      }
+      const thisRunId = ++runIdRef.current;
       setIsRunning(true);
       setErrorMsg(null);
       try {
-        let dataset = candles;
-        const needed = effectiveRange + 120;
-        if (dataset.length < needed) {
-          const nowMs = Date.now();
-          const startMs = nowMs - needed * tfMs;
-          const fetched = await fetchCandlesInRange(
-            config.pair,
-            config.timeframe,
-            startMs,
-            nowMs,
-            needed + 40
-          );
-          if (fetched.candles.length > dataset.length) {
-            dataset = fetched.candles;
-          }
-        }
-
-        if (dataset.length < 45) {
-          setErrorMsg('Not enough candle history loaded yet.');
-          setResult(null);
-          return;
-        }
-
         const mark =
           livePrice > 0
             ? livePrice
-            : (dataset[dataset.length - 1]?.close ?? 0);
+            : (candles[candles.length - 1]?.close ?? 0);
 
         const out = runSmartStrategyLab({
-          candles: dataset,
-          baseConfig: config,
+          candles,
+          baseConfig: displayedConfig,
           testBars: effectiveRange,
           exactStartTime: null,
           livePrice: mark,
           autoTune: nextAutoTune,
         });
-        setResult(out);
-        onLabResultsChange?.(out.rows);
+
+        if (runIdRef.current !== thisRunId) return;
+        setLabState({ marketKey, output: out });
+        onLabResultsChange?.(out.rows, marketKey);
       } catch (err) {
+        if (runIdRef.current !== thisRunId) return;
         setErrorMsg(
           err instanceof Error ? err.message : 'Failed to run Strategy Lab'
         );
       } finally {
-        setIsRunning(false);
+        if (runIdRef.current === thisRunId) {
+          setIsRunning(false);
+        }
       }
     },
-    [candles, config, livePrice, effectiveRange, tfMs, onLabResultsChange]
+    [
+      isMarketSynced,
+      marketKey,
+      candles,
+      displayedConfig,
+      livePrice,
+      effectiveRange,
+      onLabResultsChange,
+    ]
   );
 
   useEffect(() => {
-    if (candles.length < 45) return;
+    if (!isMarketSynced || candles.length < 45) {
+      return;
+    }
     const timer = window.setTimeout(() => {
-      void executeLab(autoTune);
-    }, 50);
+      executeLab(autoTune);
+    }, 35);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    config.pair,
-    config.timeframe,
-    config.startingCapital,
-    config.sizePercent,
-    config.leverage,
-    config.feeRate,
-    config.slippageRate,
+    isMarketSynced,
+    marketKey,
+    displayedConfig.pair,
+    displayedConfig.timeframe,
+    displayedConfig.startingCapital,
+    displayedConfig.sizePercent,
+    displayedConfig.leverage,
+    displayedConfig.feeRate,
+    displayedConfig.slippageRate,
     candleRange,
     autoTune,
     candles.length,
+    firstCandleTime,
+    lastCandleTime,
   ]);
 
   const handleCapitalChange = (raw: string) => {
@@ -369,8 +392,8 @@ export const StrategyLabSidebar: React.FC<StrategyLabSidebarProps> = ({
     : 1;
 
   const isRowActive = (row: StrategyLabBenchmarkRow): boolean =>
-    config.strategyId === row.strategyId &&
-    paramsEqual(config.strategyParams, row.params);
+    displayedConfig.strategyId === row.strategyId &&
+    paramsEqual(displayedConfig.strategyParams, row.params);
 
   return (
     <aside
@@ -404,14 +427,14 @@ export const StrategyLabSidebar: React.FC<StrategyLabSidebarProps> = ({
 
           <button
             type="button"
-            disabled={isRunning}
-            onClick={() => void executeLab(autoTune)}
+            disabled={isRunning || !isMarketSynced}
+            onClick={() => executeLab(autoTune)}
             title={t.runLabLabel}
             aria-label={t.runLabLabel}
             className="h-7 w-7 flex items-center justify-center text-slate-300 bg-[#151D2B] hover:bg-slate-800 border border-slate-700 rounded-md transition-colors shrink-0 cursor-pointer disabled:opacity-50"
           >
             <RefreshCw
-              className={`w-3.5 h-3.5 ${isRunning ? 'animate-spin' : ''}`}
+              className={`w-3.5 h-3.5 ${isRunning || isMarketLoading ? 'animate-spin' : ''}`}
             />
           </button>
         </div>
@@ -496,7 +519,9 @@ export const StrategyLabSidebar: React.FC<StrategyLabSidebarProps> = ({
         </div>
 
         <div className="bg-[#0E1420] px-3.5 py-2.5 min-w-0">
-          <div className="text-[11px] font-medium text-slate-400">Max Drop</div>
+          <div className="text-[11px] font-medium text-slate-400">
+            {t.maxDrawdownLabel}
+          </div>
           <div
             className={`mt-0.5 font-mono text-sm font-bold tracking-tight tabular-nums whitespace-nowrap ${
               metrics.maxDdPct >= 10
@@ -719,14 +744,14 @@ export const StrategyLabSidebar: React.FC<StrategyLabSidebarProps> = ({
           <div className="py-8 px-4 text-center text-xs text-rose-400">
             {errorMsg}
           </div>
-        ) : isRunning && !result ? (
+        ) : (!isMarketSynced || isRunning || isMarketLoading) && !result ? (
           <div className="py-8 px-4 text-center text-xs text-slate-400">
-            Comparing all 5 strategies...
+            Comparing all 5 strategies for {config.pair}...
           </div>
         ) : result && result.rows.length > 0 ? (
           <div
             className={`divide-y divide-slate-800/60 transition-opacity duration-150 ${
-              isRunning ? 'opacity-55' : 'opacity-100'
+              isRunning || isMarketLoading ? 'opacity-55' : 'opacity-100'
             }`}
           >
             {result.rows.map((row, idx) => {
@@ -902,7 +927,7 @@ export const StrategyLabSidebar: React.FC<StrategyLabSidebarProps> = ({
                             }}
                             title={
                               isLive
-                                ? 'Already in Live Test — click to open Live Test page'
+                                ? 'Already added to Live Test'
                                 : `Add ${config.pair} (${config.timeframe}) ${row.label} to Live Test`
                             }
                             className={`h-6 px-2 flex items-center gap-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
