@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronUp,
   FlaskConical,
+  History,
   ListOrdered,
   Plus,
   Radio,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react';
 import {
   AutoTradeConfig,
+  BacktestBot,
   Candle,
   CandleRangeOption,
   ClosedTrade,
@@ -62,6 +64,12 @@ interface StrategyLabSidebarProps {
   ) => void;
   liveTestBots: LiveTestBot[];
   onAddToLiveTest: (
+    strategyId: StrategyId,
+    params: StrategyParams,
+    wasTuned?: boolean
+  ) => void;
+  backtestBots: BacktestBot[];
+  onAddToBacktest: (
     strategyId: StrategyId,
     params: StrategyParams,
     wasTuned?: boolean
@@ -159,6 +167,8 @@ export const StrategyLabSidebar: React.FC<StrategyLabSidebarProps> = ({
   onSelectStrategy,
   liveTestBots,
   onAddToLiveTest,
+  backtestBots,
+  onAddToBacktest,
   onLabResultsChange,
   t,
 }) => {
@@ -885,14 +895,14 @@ export const StrategyLabSidebar: React.FC<StrategyLabSidebarProps> = ({
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           onSelectStrategy(row.strategyId, row.params, true);
                         }}
-                        className={`flex items-center gap-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        className={`flex items-center gap-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer mr-0.5 ${
                           active
                             ? 'text-emerald-400'
                             : 'text-slate-400 hover:text-sky-300'
@@ -905,6 +915,46 @@ export const StrategyLabSidebar: React.FC<StrategyLabSidebarProps> = ({
                         )}
                         <span>{active ? 'Viewing' : 'Trades'}</span>
                       </button>
+
+                      {(() => {
+                        const existingBacktest = backtestBots.find(
+                          (b) =>
+                            b.pair === config.pair &&
+                            b.timeframe === config.timeframe &&
+                            b.strategyId === row.strategyId
+                        );
+                        const isQueued = Boolean(existingBacktest);
+                        return (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onAddToBacktest(
+                                row.strategyId,
+                                row.params,
+                                row.wasTuned
+                              );
+                            }}
+                            title={
+                              isQueued
+                                ? 'Already queued in Backtest'
+                                : `Add ${config.pair} (${config.timeframe}) ${row.label} to Backtest`
+                            }
+                            className={`h-6 px-1.5 sm:px-2 flex items-center gap-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                              isQueued
+                                ? 'bg-sky-500/15 border-sky-500/40 text-sky-300 hover:bg-sky-500/25'
+                                : 'bg-[#090D16] border-slate-700/90 text-slate-200 hover:border-sky-500/50 hover:text-sky-300'
+                            }`}
+                          >
+                            {isQueued ? (
+                              <History className="w-3 h-3 text-sky-400" />
+                            ) : (
+                              <Plus className="w-3 h-3 text-sky-400" />
+                            )}
+                            <span>{isQueued ? 'In BT' : 'Backtest'}</span>
+                          </button>
+                        );
+                      })()}
 
                       {(() => {
                         const existingBot = liveTestBots.find(
@@ -930,7 +980,7 @@ export const StrategyLabSidebar: React.FC<StrategyLabSidebarProps> = ({
                                 ? 'Already added to Live Test'
                                 : `Add ${config.pair} (${config.timeframe}) ${row.label} to Live Test`
                             }
-                            className={`h-6 px-2 flex items-center gap-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                            className={`h-6 px-1.5 sm:px-2 flex items-center gap-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                               isLive
                                 ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25'
                                 : 'bg-[#090D16] border-slate-700/90 text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300'
@@ -1047,7 +1097,7 @@ export const StrategyLabSidebar: React.FC<StrategyLabSidebarProps> = ({
       {result && result.rows.length > 0 && !errorMsg && (
         <div className="px-3.5 py-2 bg-[#0B101B] border-t border-slate-800/80 flex items-center justify-between gap-2 text-[11px] text-slate-500">
           <span className="truncate">
-            Click a strategy to view · + Live Test to trade live
+            Click a strategy to view · + Backtest or + Live Test
           </span>
           <button
             type="button"

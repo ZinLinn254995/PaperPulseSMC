@@ -340,3 +340,61 @@ export interface LiveTestBotRuntime {
   evaluatedBars: number;
 }
 
+export interface BacktestBot {
+  id: string;
+  pair: PairId;
+  timeframe: Timeframe;
+  strategyId: StrategyId;
+  strategyParams: StrategyParams;
+  wasTuned?: boolean;
+  startingCapital: number;
+  sizePercent: number;
+  leverage: number;
+  feeRate: number;
+  slippageRate: number;
+  createdAt: number;
+}
+
+export interface BacktestClosedTrade extends ClosedTrade {
+  botId: string;
+  strategyId: StrategyId;
+  timeframe: Timeframe;
+}
+
+export interface BacktestOpenPositionItem {
+  bot: BacktestBot;
+  position: OpenPosition;
+  markPrice: number;
+  unrealizedPnl: number;
+  unrealizedPnlPct: number;
+}
+
+export interface BacktestBotRuntime {
+  bot: BacktestBot;
+  status: 'idle' | 'loading' | 'ready' | 'error';
+  error: string | null;
+  markPrice: number;
+  actualFromTime: number | null;
+  actualToTime: number | null;
+  evaluatedBars: number;
+  balance: number;
+  finalEquity: number;
+  allocatedMargin: number;
+  realizedPnl: number;
+  unrealizedPnl: number;
+  unrealizedPnlPct: number;
+  netProfit: number;
+  netProfitPct: number;
+  grossProfit: number;
+  grossLoss: number;
+  profitFactor: number | null;
+  maxDrawdownPct: number;
+  maxDrawdownUsd: number;
+  totalCosts: number;
+  wins: number;
+  losses: number;
+  winRate: number;
+  openPosition: OpenPosition | null;
+  tradeHistory: BacktestClosedTrade[];
+}
+

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FlaskConical, Radio } from 'lucide-react';
+import { FlaskConical, History, Radio } from 'lucide-react';
 import {
   AutoTradeConfig,
   AutoTradeSimulationResult,
+  BacktestBot,
   Candle,
   CandleRangeOption,
   ClosedTrade,
@@ -46,9 +47,11 @@ import { ChartToolbar } from './components/ChartToolbar';
 import { StrategyLabSidebar } from './components/StrategyLabSidebar';
 import { TradeHistoryTable } from './components/TradeHistoryTable';
 import { MarketPairPicker } from './components/MarketPairPicker';
+import { BacktestPage } from './components/BacktestPage';
 import { LiveTestPage } from './components/LiveTestPage';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { useLiveTestPortfolio } from './hooks/useLiveTestPortfolio';
+import { useBacktestPortfolio } from './hooks/useBacktestPortfolio';
 
 const STORAGE_SESSIONS_KEY = 'paperpulse_auto_sessions_v2';
 const LEGACY_SESSION_KEY = 'paperpulse_auto_session_v1';
@@ -251,9 +254,11 @@ export default function App() {
     );
   }, [sessions, activeKey, activePair, activeTimeframe]);
 
-  const [activePage, setActivePage] = useState<'lab' | 'live'>('lab');
+  const [activePage, setActivePage] = useState<'lab' | 'backtest' | 'live'>('lab');
   const [highlightBotId, setHighlightBotId] = useState<string | null>(null);
+  const [highlightBacktestBotId, setHighlightBacktestBotId] = useState<string | null>(null);
   const liveTest = useLiveTestPortfolio();
+  const backtest = useBacktestPortfolio();
 
   // Atomic market state: candles, pair, timeframe, price, and 24h change always swap together
   // in a single frame so switching pair/timeframe never wipes the screen or flashes empty states.
@@ -1067,8 +1072,48 @@ export default function App() {
     [activePair, activeTimeframe, activeConfig, liveTest]
   );
 
+  const handleAddToBacktest = useCallback(
+    (
+      strategyId: StrategyId,
+      strategyParams: StrategyParams,
+      wasTuned?: boolean
+    ) => {
+      const { bot } = backtest.addBot({
+        pair: activePair,
+        timeframe: activeTimeframe,
+        strategyId,
+        strategyParams,
+        wasTuned,
+        startingCapital: activeConfig.startingCapital,
+        sizePercent: activeConfig.sizePercent,
+        leverage: activeConfig.leverage,
+        feeRate: activeConfig.feeRate,
+        slippageRate: activeConfig.slippageRate,
+      });
+
+      setHighlightBacktestBotId(bot.id);
+      window.setTimeout(() => {
+        setHighlightBacktestBotId((prev) => (prev === bot.id ? null : prev));
+      }, 3200);
+    },
+    [activePair, activeTimeframe, activeConfig, backtest]
+  );
+
   const handleInspectBotOnChart = useCallback(
-    (bot: LiveTestBot) => {
+    (
+      bot: Pick<
+        LiveTestBot | BacktestBot,
+        | 'pair'
+        | 'timeframe'
+        | 'startingCapital'
+        | 'sizePercent'
+        | 'leverage'
+        | 'feeRate'
+        | 'slippageRate'
+        | 'strategyId'
+        | 'strategyParams'
+      >
+    ) => {
       const nextKey = makeSessionKey(bot.pair, bot.timeframe);
       setLabRows([]);
       setSelectedTradeId(null);
@@ -1190,6 +1235,19 @@ export default function App() {
                   </span>
                 </div>
               </>
+            ) : activePage === 'backtest' ? (
+              <div className="flex items-center gap-2 min-w-0">
+                <History className="w-4 h-4 shrink-0 text-sky-400" />
+                <span className="text-sm sm:text-base font-semibold tracking-tight text-slate-100 whitespace-nowrap">
+                  Backtest
+                </span>
+                {backtest.bots.length > 0 && (
+                  <span className="text-xs font-mono tabular-nums text-slate-400 whitespace-nowrap">
+                    · {backtest.bots.length}{' '}
+                    {backtest.bots.length === 1 ? 'pair' : 'pairs'}
+                  </span>
+                )}
+              </div>
             ) : (
               <div className="flex items-center gap-2 min-w-0">
                 <Radio
@@ -1268,6 +1326,28 @@ export default function App() {
                   </button>
                 )}
               </>
+            ) : activePage === 'backtest' ? (
+              backtest.bots.length > 0 ? (
+                <div className="flex items-center gap-2 text-slate-300">
+                  <span className="hidden sm:inline font-sans text-[11px] text-slate-500">
+                    Backtest
+                  </span>
+                  <span className="font-semibold text-slate-100">
+                    {formatCurrency(backtest.portfolio.totalFinalEquity)}
+                  </span>
+                  <span
+                    className={
+                      backtest.portfolio.totalNetProfit > 0
+                        ? 'text-emerald-400'
+                        : backtest.portfolio.totalNetProfit < 0
+                          ? 'text-rose-400'
+                          : 'text-slate-500'
+                    }
+                  >
+                    ({formatPercent(backtest.portfolio.totalNetProfitPct)})
+                  </span>
+                </div>
+              ) : null
             ) : liveTest.bots.length > 0 ? (
               <div className="flex items-center gap-2 text-slate-300">
                 <span className="hidden sm:inline font-sans text-[11px] text-slate-500">
@@ -1369,6 +1449,8 @@ export default function App() {
               onSelectStrategy={handleSelectLabStrategy}
               liveTestBots={liveTest.bots}
               onAddToLiveTest={handleAddToLiveTest}
+              backtestBots={backtest.bots}
+              onAddToBacktest={handleAddToBacktest}
               onLabResultsChange={handleLabResultsChange}
               t={t}
             />
@@ -1390,7 +1472,29 @@ export default function App() {
           />
         </div>
 
-        {/* Page 2: Multi-Pair Live Test Portfolio */}
+        {/* Page 2: Multi-Pair Historical Backtest */}
+        {activePage === 'backtest' && (
+          <BacktestPage
+            portfolio={backtest.portfolio}
+            startDateMs={backtest.startDateMs}
+            onChangeStartDateMs={backtest.setStartDateMs}
+            isRunning={backtest.isRunning}
+            progress={backtest.progress}
+            lastRunAtMs={backtest.lastRunAtMs}
+            highlightBotId={highlightBacktestBotId}
+            onRunBacktest={backtest.runBacktest}
+            onUpdateBotSettings={backtest.updateBotSettings}
+            onRemoveBot={backtest.removeBot}
+            onClearAll={backtest.clearAllBots}
+            onGoToLab={() => {
+              setActivePage('lab');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onInspectBotOnChart={handleInspectBotOnChart}
+          />
+        )}
+
+        {/* Page 3: Multi-Pair Live Test Portfolio */}
         {activePage === 'live' && (
           <LiveTestPage
             portfolio={liveTest.portfolio}
@@ -1418,7 +1522,7 @@ export default function App() {
         aria-label="Primary Workspace"
         className="fixed bottom-0 inset-x-0 z-40 border-t border-slate-800/80 bg-[#0B101A]/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)]"
       >
-        <div className="max-w-md mx-auto grid grid-cols-2 h-14 px-2">
+        <div className="max-w-lg mx-auto grid grid-cols-3 h-14 px-2">
           <button
             type="button"
             onClick={() => {
@@ -1447,6 +1551,52 @@ export default function App() {
             />
             <span className="text-[11px] font-medium whitespace-nowrap">
               Strategy Lab
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActivePage('backtest');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            aria-current={activePage === 'backtest' ? 'page' : undefined}
+            className={`relative flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
+              activePage === 'backtest'
+                ? 'text-slate-50'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <span
+              aria-hidden="true"
+              className={`absolute top-0 h-0.5 w-12 rounded-full transition-opacity ${
+                activePage === 'backtest'
+                  ? 'bg-sky-400 opacity-100'
+                  : 'opacity-0'
+              }`}
+            />
+            <History
+              className={`w-4 h-4 ${
+                activePage === 'backtest'
+                  ? 'text-sky-400'
+                  : backtest.bots.length > 0
+                    ? 'text-sky-400/80'
+                    : 'text-slate-500'
+              }`}
+            />
+            <span className="flex items-center gap-1 text-[11px] font-medium whitespace-nowrap">
+              <span>Backtest</span>
+              {backtest.bots.length > 0 && (
+                <span
+                  className={`font-mono text-[10px] tabular-nums ${
+                    activePage === 'backtest'
+                      ? 'text-sky-300'
+                      : 'text-slate-400'
+                  }`}
+                >
+                  ({backtest.bots.length})
+                </span>
+              )}
             </span>
           </button>
 
