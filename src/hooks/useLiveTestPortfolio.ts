@@ -56,6 +56,8 @@ export interface UpdateLiveTestBotSettings {
   startingCapital?: number;
   sizePercent?: number;
   leverage?: number;
+  feeRate?: number;
+  slippageRate?: number;
 }
 
 export interface SeedMarketSnapshot {
@@ -98,6 +100,20 @@ function clampLeverage(value: number | undefined): number {
     return 1;
   }
   return Math.min(50, Math.max(1, Math.round(value)));
+}
+
+function clampFeeRate(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return DEFAULT_FEE_RATE;
+  }
+  return Math.min(0.02, Math.max(0, Math.round(value * 1_000_000) / 1_000_000));
+}
+
+function clampSlippageRate(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return DEFAULT_SLIPPAGE_RATE;
+  }
+  return Math.min(0.05, Math.max(0, Math.round(value * 1_000_000) / 1_000_000));
 }
 
 function sanitizeBot(raw: Partial<LiveTestBot>): LiveTestBot | null {
@@ -894,8 +910,48 @@ export function useLiveTestPortfolio() {
               patch.leverage !== undefined
                 ? clampLeverage(patch.leverage)
                 : b.leverage,
+            feeRate:
+              patch.feeRate !== undefined
+                ? clampFeeRate(patch.feeRate)
+                : b.feeRate,
+            slippageRate:
+              patch.slippageRate !== undefined
+                ? clampSlippageRate(patch.slippageRate)
+                : b.slippageRate,
           };
         })
+      );
+      setSimEpoch((e) => e + 1);
+    },
+    []
+  );
+
+  const updateAllBotsSettings = useCallback(
+    (patch: UpdateLiveTestBotSettings) => {
+      setBots((prev) =>
+        prev.map((b) => ({
+          ...b,
+          startingCapital:
+            patch.startingCapital !== undefined
+              ? clampCapital(patch.startingCapital)
+              : b.startingCapital,
+          sizePercent:
+            patch.sizePercent !== undefined
+              ? clampSizePercent(patch.sizePercent)
+              : b.sizePercent,
+          leverage:
+            patch.leverage !== undefined
+              ? clampLeverage(patch.leverage)
+              : b.leverage,
+          feeRate:
+            patch.feeRate !== undefined
+              ? clampFeeRate(patch.feeRate)
+              : b.feeRate,
+          slippageRate:
+            patch.slippageRate !== undefined
+              ? clampSlippageRate(patch.slippageRate)
+              : b.slippageRate,
+        }))
       );
       setSimEpoch((e) => e + 1);
     },
@@ -963,6 +1019,7 @@ export function useLiveTestPortfolio() {
     isSyncing,
     addBot,
     updateBotSettings,
+    updateAllBotsSettings,
     toggleBotRunning,
     pauseAllBots,
     resumeAllBots,

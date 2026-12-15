@@ -65,8 +65,18 @@ interface LiveTestPageProps {
   highlightBotId: string | null;
   onUpdateBotSettings: (
     botId: string,
-    patch: { startingCapital?: number; sizePercent?: number; leverage?: number }
+    patch: {
+      startingCapital?: number;
+      sizePercent?: number;
+      leverage?: number;
+      feeRate?: number;
+      slippageRate?: number;
+    }
   ) => void;
+  onUpdateAllBotsSettings: (patch: {
+    feeRate?: number;
+    slippageRate?: number;
+  }) => void;
   onToggleBot: (botId: string) => void;
   onPauseAll: () => void;
   onResumeAll: () => void;
@@ -81,6 +91,14 @@ type TradeOutcomeFilter = 'ALL' | 'WIN' | 'LOSS';
 
 const SIZE_PERCENT_OPTIONS = [10, 20, 25, 30, 50, 75, 100];
 const LEVERAGE_OPTIONS = [1, 2, 3, 5, 10, 20];
+const FEE_RATE_OPTIONS = [0, 0.0002, 0.0004, 0.0005, 0.00075, 0.001, 0.0015, 0.002];
+const SLIPPAGE_RATE_OPTIONS = [0, 0.0001, 0.0002, 0.0003, 0.0005, 0.001, 0.0015, 0.002];
+
+function formatRatePct(rate: number): string {
+  const pct = rate * 100;
+  if (pct === 0) return '0%';
+  return `${Number(pct.toFixed(3))}%`;
+}
 
 const BotCapitalInput: React.FC<{
   value: number;
@@ -138,19 +156,23 @@ const BotCapitalInput: React.FC<{
 };
 
 interface BotOptionDropdownProps {
-  value: number;
+  value: number | null;
   options: number[];
-  suffix: string;
+  suffix?: string;
+  formatOption?: (val: number) => string;
+  placeholder?: string;
   ariaLabel: string;
   title: string;
-  accent?: 'sky' | 'amber';
+  accent?: 'sky' | 'amber' | 'slate';
   onChange: (next: number) => void;
 }
 
 const BotOptionDropdown: React.FC<BotOptionDropdownProps> = ({
   value,
   options,
-  suffix,
+  suffix = '',
+  formatOption,
+  placeholder = 'Mixed',
   ariaLabel,
   title,
   accent = 'sky',
@@ -160,12 +182,15 @@ const BotOptionDropdown: React.FC<BotOptionDropdownProps> = ({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
+  const renderLabel = (val: number) =>
+    formatOption ? formatOption(val) : `${val}${suffix}`;
+
   useLayoutEffect(() => {
     if (!open || !triggerRef.current || !menuRef.current) return;
     const rect = triggerRef.current.getBoundingClientRect();
     const menuEl = menuRef.current;
     const menuHeight = menuEl.offsetHeight || options.length * 28 + 10;
-    const menuWidth = Math.max(rect.width + 18, 76);
+    const menuWidth = Math.max(rect.width + 18, 82);
     const spaceBelow = window.innerHeight - rect.bottom;
     const openUpward = spaceBelow < menuHeight + 12 && rect.top > menuHeight + 12;
     const top = openUpward
@@ -216,6 +241,7 @@ const BotOptionDropdown: React.FC<BotOptionDropdownProps> = ({
   }, [open]);
 
   const isAmber = accent === 'amber';
+  const isSlate = accent === 'slate';
 
   return (
     <>
@@ -230,26 +256,32 @@ const BotOptionDropdown: React.FC<BotOptionDropdownProps> = ({
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
             e.preventDefault();
-            const curIdx = options.indexOf(value);
+            const curIdx = options.findIndex(
+              (o) => value !== null && Math.abs(o - value) < 1e-7
+            );
             const delta = e.key === 'ArrowDown' ? 1 : -1;
+            const startIdx = curIdx >= 0 ? curIdx : 0;
             const nextVal =
-              options[(curIdx + delta + options.length) % options.length];
+              options[(startIdx + delta + options.length) % options.length];
             onChange(nextVal);
           }
         }}
-        className={`h-7 px-2 inline-flex items-center justify-between gap-1.5 text-[11px] font-mono font-semibold tabular-nums rounded-md border transition-colors whitespace-nowrap cursor-pointer focus:outline-none ${
+        className={`h-7 px-2 inline-flex items-center justify-between gap-1 text-[11px] font-mono font-semibold tabular-nums rounded-md border transition-colors whitespace-nowrap cursor-pointer focus:outline-none ${
           isAmber
             ? open
               ? 'bg-[#161F31] border-amber-400/70 text-amber-300 shadow-[0_0_0_1px_rgba(251,191,36,0.2)]'
               : 'bg-[#090D16] border-slate-700/90 hover:border-slate-600 hover:bg-[#111827] text-amber-300'
-            : open
-              ? 'bg-[#161F31] border-sky-500/70 text-slate-50 shadow-[0_0_0_1px_rgba(56,189,248,0.2)]'
-              : 'bg-[#090D16] border-slate-700/90 hover:border-slate-600 hover:bg-[#111827] text-slate-100'
+            : isSlate
+              ? open
+                ? 'bg-[#161F31] border-sky-500/70 text-slate-100 shadow-[0_0_0_1px_rgba(56,189,248,0.2)]'
+                : 'bg-[#090D16] border-slate-700/80 hover:border-slate-600 hover:bg-[#111827] text-slate-300'
+              : open
+                ? 'bg-[#161F31] border-sky-500/70 text-slate-50 shadow-[0_0_0_1px_rgba(56,189,248,0.2)]'
+                : 'bg-[#090D16] border-slate-700/90 hover:border-slate-600 hover:bg-[#111827] text-slate-100'
         }`}
       >
-        <span>
-          {value}
-          {suffix}
+        <span className={value === null ? 'text-slate-400 font-normal' : undefined}>
+          {value !== null ? renderLabel(value) : placeholder}
         </span>
         <ChevronDown
           className={`w-3 h-3 shrink-0 transition-transform duration-150 ${
@@ -272,7 +304,7 @@ const BotOptionDropdown: React.FC<BotOptionDropdownProps> = ({
             className="fixed z-50 p-1 bg-[#0F1523]/98 backdrop-blur-md border border-slate-700/90 rounded-lg shadow-[0_16px_40px_rgba(0,0,0,0.78)]"
           >
             {options.map((opt) => {
-              const isSelected = opt === value;
+              const isSelected = value !== null && Math.abs(opt - value) < 1e-7;
               return (
                 <button
                   key={opt}
@@ -291,10 +323,7 @@ const BotOptionDropdown: React.FC<BotOptionDropdownProps> = ({
                       : 'text-slate-200 hover:bg-[#161F32] hover:text-white'
                   }`}
                 >
-                  <span>
-                    {opt}
-                    {suffix}
-                  </span>
+                  <span>{renderLabel(opt)}</span>
                   {isSelected && (
                     <Check
                       className={`w-3 h-3 shrink-0 ${
@@ -369,6 +398,7 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
   isSyncing,
   highlightBotId,
   onUpdateBotSettings,
+  onUpdateAllBotsSettings,
   onToggleBot,
   onPauseAll,
   onResumeAll,
@@ -789,28 +819,89 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
             <h2 className="text-sm font-semibold text-slate-100 whitespace-nowrap">
               Live Bots ({totalBots})
             </h2>
-            <span className="hidden sm:inline text-xs text-slate-500 truncate">
-              Edit each bot&apos;s Capital, Size &amp; Leverage inline · click a row to filter history
+            <span className="hidden xl:inline text-xs text-slate-500 truncate">
+              Edit Capital, Size, Lev, Fee &amp; Slippage inline · click a row to filter history
             </span>
           </div>
-          {selectedBotFilter !== 'ALL' && (
-            <button
-              type="button"
-              onClick={() => setSelectedBotFilter('ALL')}
-              className="text-xs font-medium text-sky-400 hover:text-sky-300 transition-colors whitespace-nowrap cursor-pointer"
-            >
-              Show all bots in history
-            </button>
-          )}
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {(() => {
+              const firstFee = portfolio.runtimes[0]?.bot.feeRate ?? null;
+              const sharedFee =
+                firstFee !== null &&
+                portfolio.runtimes.every(
+                  (r) => Math.abs(r.bot.feeRate - firstFee) < 1e-7
+                )
+                  ? firstFee
+                  : null;
+              const firstSlip = portfolio.runtimes[0]?.bot.slippageRate ?? null;
+              const sharedSlip =
+                firstSlip !== null &&
+                portfolio.runtimes.every(
+                  (r) => Math.abs(r.bot.slippageRate - firstSlip) < 1e-7
+                )
+                  ? firstSlip
+                  : null;
+              return (
+                <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1">
+                    <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap">
+                      All Fee
+                    </span>
+                    <BotOptionDropdown
+                      value={sharedFee}
+                      options={FEE_RATE_OPTIONS}
+                      formatOption={formatRatePct}
+                      placeholder="Mixed"
+                      ariaLabel="Set trading fee for all live bots"
+                      title="Apply Trading Fee (%) to all live bots"
+                      accent="slate"
+                      onChange={(feeRate) =>
+                        onUpdateAllBotsSettings({ feeRate })
+                      }
+                    />
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap">
+                      Slip
+                    </span>
+                    <BotOptionDropdown
+                      value={sharedSlip}
+                      options={SLIPPAGE_RATE_OPTIONS}
+                      formatOption={formatRatePct}
+                      placeholder="Mixed"
+                      ariaLabel="Set slippage for all live bots"
+                      title="Apply Slippage (%) to all live bots"
+                      accent="slate"
+                      onChange={(slippageRate) =>
+                        onUpdateAllBotsSettings({ slippageRate })
+                      }
+                    />
+                  </div>
+                </div>
+              );
+            })()}
+
+            {selectedBotFilter !== 'ALL' && (
+              <button
+                type="button"
+                onClick={() => setSelectedBotFilter('ALL')}
+                className="text-xs font-medium text-sky-400 hover:text-sky-300 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                Show all bots
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse min-w-[1040px]">
+          <table className="w-full text-left border-collapse min-w-[1160px]">
             <thead>
               <tr className="border-b border-slate-800/70 bg-[#0B101B]/70 text-[11px] font-medium text-slate-400">
                 <th className="py-2.5 pl-4 pr-3">Pair &amp; Strategy</th>
                 <th className="py-2.5 px-3">Live Price</th>
                 <th className="py-2.5 px-3">Capital · Size · Lev</th>
+                <th className="py-2.5 px-3">Fee · Slip</th>
                 <th className="py-2.5 px-3">Position / Signal</th>
                 <th className="py-2.5 px-3 text-right">Profit / Loss</th>
                 <th className="py-2.5 px-3 text-right">Win Rate</th>
@@ -836,6 +927,18 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
                 const levOptions = LEVERAGE_OPTIONS.includes(bot.leverage)
                   ? LEVERAGE_OPTIONS
                   : [...LEVERAGE_OPTIONS, bot.leverage].sort((a, b) => a - b);
+                const feeOptions = FEE_RATE_OPTIONS.some(
+                  (f) => Math.abs(f - bot.feeRate) < 1e-7
+                )
+                  ? FEE_RATE_OPTIONS
+                  : [...FEE_RATE_OPTIONS, bot.feeRate].sort((a, b) => a - b);
+                const slipOptions = SLIPPAGE_RATE_OPTIONS.some(
+                  (s) => Math.abs(s - bot.slippageRate) < 1e-7
+                )
+                  ? SLIPPAGE_RATE_OPTIONS
+                  : [...SLIPPAGE_RATE_OPTIONS, bot.slippageRate].sort(
+                      (a, b) => a - b
+                    );
 
                 return (
                   <tr
@@ -891,8 +994,6 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
                           <Clock className="w-3 h-3" />
                           {elapsed}
                         </span>
-                        <span>·</span>
-                        <span>Fee {(bot.feeRate * 100).toFixed(2)}%</span>
                       </div>
                     </td>
 
@@ -971,6 +1072,42 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
                             · In use {formatCurrency(rt.allocatedMargin)}
                           </span>
                         )}
+                      </div>
+                    </td>
+
+                    {/* Editable Fee (%) & Slippage (%) */}
+                    <td
+                      className="py-3 px-3 align-middle whitespace-nowrap"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <BotOptionDropdown
+                          value={bot.feeRate}
+                          options={feeOptions}
+                          formatOption={formatRatePct}
+                          ariaLabel="Trading fee percentage"
+                          title="Trading Fee (%)"
+                          accent="slate"
+                          onChange={(feeRate) =>
+                            onUpdateBotSettings(bot.id, { feeRate })
+                          }
+                        />
+                        <BotOptionDropdown
+                          value={bot.slippageRate}
+                          options={slipOptions}
+                          formatOption={formatRatePct}
+                          ariaLabel="Slippage percentage"
+                          title="Slippage (%)"
+                          accent="slate"
+                          onChange={(slippageRate) =>
+                            onUpdateBotSettings(bot.id, { slippageRate })
+                          }
+                        />
+                      </div>
+                      <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500">
+                        {rt.totalCosts > 0
+                          ? `Paid ${formatCurrency(rt.totalCosts)}`
+                          : 'No fees yet'}
                       </div>
                     </td>
 

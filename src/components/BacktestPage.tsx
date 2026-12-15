@@ -57,15 +57,31 @@ interface BacktestPageProps {
   portfolio: BacktestPortfolioData;
   startDateMs: number;
   onChangeStartDateMs: (nextMs: number) => void;
+  endDateMs: number | null;
+  onChangeEndDateMs: (nextMs: number | null) => void;
   isRunning: boolean;
   progress: { done: number; total: number };
   lastRunAtMs: number | null;
   highlightBotId: string | null;
-  onRunBacktest: (overrideStartMs?: number, forceRefetch?: boolean) => void;
+  onRunBacktest: (
+    overrideStartMs?: number,
+    overrideEndMs?: number | null,
+    forceRefetch?: boolean
+  ) => void;
   onUpdateBotSettings: (
     botId: string,
-    patch: { startingCapital?: number; sizePercent?: number; leverage?: number }
+    patch: {
+      startingCapital?: number;
+      sizePercent?: number;
+      leverage?: number;
+      feeRate?: number;
+      slippageRate?: number;
+    }
   ) => void;
+  onUpdateAllBotsSettings: (patch: {
+    feeRate?: number;
+    slippageRate?: number;
+  }) => void;
   onRemoveBot: (botId: string) => void;
   onClearAll: () => void;
   onGoToLab: () => void;
@@ -76,7 +92,15 @@ type TradeOutcomeFilter = 'ALL' | 'WIN' | 'LOSS';
 
 const SIZE_PERCENT_OPTIONS = [10, 20, 25, 30, 50, 75, 100];
 const LEVERAGE_OPTIONS = [1, 2, 3, 5, 10, 20];
+const FEE_RATE_OPTIONS = [0, 0.0002, 0.0004, 0.0005, 0.00075, 0.001, 0.0015, 0.002];
+const SLIPPAGE_RATE_OPTIONS = [0, 0.0001, 0.0002, 0.0003, 0.0005, 0.001, 0.0015, 0.002];
 const QUICK_RANGE_DAYS = [3, 7, 14, 30, 60, 90];
+
+function formatRatePct(rate: number): string {
+  const pct = rate * 100;
+  if (pct === 0) return '0%';
+  return `${Number(pct.toFixed(3))}%`;
+}
 
 function toDatetimeLocalValue(ms: number): string {
   const d = new Date(ms);
@@ -182,19 +206,23 @@ const BotCapitalInput: React.FC<{
 };
 
 interface BotOptionDropdownProps {
-  value: number;
+  value: number | null;
   options: number[];
-  suffix: string;
+  suffix?: string;
+  formatOption?: (val: number) => string;
+  placeholder?: string;
   ariaLabel: string;
   title: string;
-  accent?: 'sky' | 'amber';
+  accent?: 'sky' | 'amber' | 'slate';
   onChange: (next: number) => void;
 }
 
 const BotOptionDropdown: React.FC<BotOptionDropdownProps> = ({
   value,
   options,
-  suffix,
+  suffix = '',
+  formatOption,
+  placeholder = 'Mixed',
   ariaLabel,
   title,
   accent = 'sky',
@@ -204,12 +232,15 @@ const BotOptionDropdown: React.FC<BotOptionDropdownProps> = ({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
+  const renderLabel = (val: number) =>
+    formatOption ? formatOption(val) : `${val}${suffix}`;
+
   useLayoutEffect(() => {
     if (!open || !triggerRef.current || !menuRef.current) return;
     const rect = triggerRef.current.getBoundingClientRect();
     const menuEl = menuRef.current;
     const menuHeight = menuEl.offsetHeight || options.length * 28 + 10;
-    const menuWidth = Math.max(rect.width + 18, 76);
+    const menuWidth = Math.max(rect.width + 18, 82);
     const spaceBelow = window.innerHeight - rect.bottom;
     const openUpward = spaceBelow < menuHeight + 12 && rect.top > menuHeight + 12;
     const top = openUpward
@@ -260,6 +291,7 @@ const BotOptionDropdown: React.FC<BotOptionDropdownProps> = ({
   }, [open]);
 
   const isAmber = accent === 'amber';
+  const isSlate = accent === 'slate';
 
   return (
     <>
@@ -274,26 +306,32 @@ const BotOptionDropdown: React.FC<BotOptionDropdownProps> = ({
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
             e.preventDefault();
-            const curIdx = options.indexOf(value);
+            const curIdx = options.findIndex(
+              (o) => value !== null && Math.abs(o - value) < 1e-7
+            );
             const delta = e.key === 'ArrowDown' ? 1 : -1;
+            const startIdx = curIdx >= 0 ? curIdx : 0;
             const nextVal =
-              options[(curIdx + delta + options.length) % options.length];
+              options[(startIdx + delta + options.length) % options.length];
             onChange(nextVal);
           }
         }}
-        className={`h-7 px-2 inline-flex items-center justify-between gap-1.5 text-[11px] font-mono font-semibold tabular-nums rounded-md border transition-colors whitespace-nowrap cursor-pointer focus:outline-none ${
+        className={`h-7 px-2 inline-flex items-center justify-between gap-1 text-[11px] font-mono font-semibold tabular-nums rounded-md border transition-colors whitespace-nowrap cursor-pointer focus:outline-none ${
           isAmber
             ? open
               ? 'bg-[#161F31] border-amber-400/70 text-amber-300 shadow-[0_0_0_1px_rgba(251,191,36,0.2)]'
               : 'bg-[#090D16] border-slate-700/90 hover:border-slate-600 hover:bg-[#111827] text-amber-300'
-            : open
-              ? 'bg-[#161F31] border-sky-500/70 text-slate-50 shadow-[0_0_0_1px_rgba(56,189,248,0.2)]'
-              : 'bg-[#090D16] border-slate-700/90 hover:border-slate-600 hover:bg-[#111827] text-slate-100'
+            : isSlate
+              ? open
+                ? 'bg-[#161F31] border-sky-500/70 text-slate-100 shadow-[0_0_0_1px_rgba(56,189,248,0.2)]'
+                : 'bg-[#090D16] border-slate-700/80 hover:border-slate-600 hover:bg-[#111827] text-slate-300'
+              : open
+                ? 'bg-[#161F31] border-sky-500/70 text-slate-50 shadow-[0_0_0_1px_rgba(56,189,248,0.2)]'
+                : 'bg-[#090D16] border-slate-700/90 hover:border-slate-600 hover:bg-[#111827] text-slate-100'
         }`}
       >
-        <span>
-          {value}
-          {suffix}
+        <span className={value === null ? 'text-slate-400 font-normal' : undefined}>
+          {value !== null ? renderLabel(value) : placeholder}
         </span>
         <ChevronDown
           className={`w-3 h-3 shrink-0 transition-transform duration-150 ${
@@ -316,7 +354,7 @@ const BotOptionDropdown: React.FC<BotOptionDropdownProps> = ({
             className="fixed z-50 p-1 bg-[#0F1523]/98 backdrop-blur-md border border-slate-700/90 rounded-lg shadow-[0_16px_40px_rgba(0,0,0,0.78)]"
           >
             {options.map((opt) => {
-              const isSelected = opt === value;
+              const isSelected = value !== null && Math.abs(opt - value) < 1e-7;
               return (
                 <button
                   key={opt}
@@ -335,10 +373,7 @@ const BotOptionDropdown: React.FC<BotOptionDropdownProps> = ({
                       : 'text-slate-200 hover:bg-[#161F32] hover:text-white'
                   }`}
                 >
-                  <span>
-                    {opt}
-                    {suffix}
-                  </span>
+                  <span>{renderLabel(opt)}</span>
                   {isSelected && (
                     <Check
                       className={`w-3 h-3 shrink-0 ${
@@ -360,12 +395,15 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({
   portfolio,
   startDateMs,
   onChangeStartDateMs,
+  endDateMs,
+  onChangeEndDateMs,
   isRunning,
   progress,
   lastRunAtMs,
   highlightBotId,
   onRunBacktest,
   onUpdateBotSettings,
+  onUpdateAllBotsSettings,
   onRemoveBot,
   onClearAll,
   onGoToLab,
@@ -373,31 +411,40 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({
 }) => {
   const [selectedBotFilter, setSelectedBotFilter] = useState<string>('ALL');
   const [outcomeFilter, setOutcomeFilter] = useState<TradeOutcomeFilter>('ALL');
-  const [dateInputValue, setDateInputValue] = useState<string>(() =>
+  const [startInputValue, setStartInputValue] = useState<string>(() =>
     toDatetimeLocalValue(startDateMs)
   );
-  const autoRanSignatureRef = useRef<string>('');
+  const [endInputValue, setEndInputValue] = useState<string>(() =>
+    toDatetimeLocalValue(endDateMs ?? Date.now())
+  );
+  const autoRanBotsRef = useRef<string>('');
 
   useEffect(() => {
-    setDateInputValue(toDatetimeLocalValue(startDateMs));
+    setStartInputValue(toDatetimeLocalValue(startDateMs));
   }, [startDateMs]);
 
-  // Automatically run when entering Backtest page if there are queued bots that haven't been run for the current Start Date
-  const unrunSignature = useMemo(() => {
+  useEffect(() => {
+    if (endDateMs !== null) {
+      setEndInputValue(toDatetimeLocalValue(endDateMs));
+    }
+  }, [endDateMs]);
+
+  // Automatically run when entering Backtest page or when new coins are added to the queue
+  const botsSignature = useMemo(() => {
     if (portfolio.needsRunCount === 0) return '';
-    return `${startDateMs}__${portfolio.runtimes.map((r) => r.bot.id).join(',')}`;
-  }, [portfolio.needsRunCount, portfolio.runtimes, startDateMs]);
+    return portfolio.runtimes.map((r) => r.bot.id).join(',');
+  }, [portfolio.needsRunCount, portfolio.runtimes]);
 
   useEffect(() => {
     if (
       !isRunning &&
-      unrunSignature &&
-      autoRanSignatureRef.current !== unrunSignature
+      botsSignature &&
+      autoRanBotsRef.current !== botsSignature
     ) {
-      autoRanSignatureRef.current = unrunSignature;
-      onRunBacktest(startDateMs, false);
+      autoRanBotsRef.current = botsSignature;
+      onRunBacktest(startDateMs, endDateMs, false);
     }
-  }, [isRunning, unrunSignature, onRunBacktest, startDateMs]);
+  }, [isRunning, botsSignature, onRunBacktest, startDateMs, endDateMs]);
 
   useEffect(() => {
     if (
@@ -432,30 +479,60 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({
     });
   }, [portfolio.allClosedTrades, selectedBotFilter, outcomeFilter]);
 
-  const handleDateChange = (raw: string) => {
-    setDateInputValue(raw);
+  const handleStartDateChange = (raw: string) => {
+    setStartInputValue(raw);
     const parsed = new Date(raw).getTime();
-    if (Number.isFinite(parsed) && parsed < Date.now() - 60_000) {
+    const upperBound = (endDateMs ?? Date.now()) - 60_000;
+    if (Number.isFinite(parsed) && parsed < upperBound) {
       onChangeStartDateMs(parsed);
     }
   };
 
+  const handleEndDateChange = (raw: string) => {
+    setEndInputValue(raw);
+    const parsed = new Date(raw).getTime();
+    const now = Date.now();
+    if (Number.isFinite(parsed) && parsed <= now + 60_000) {
+      onChangeEndDateMs(Math.min(now, parsed));
+    }
+  };
+
+  const handleUseCurrentTime = () => {
+    onChangeEndDateMs(null);
+    onRunBacktest(startDateMs, null, false);
+  };
+
+  const handleUseCustomEndDate = () => {
+    if (endDateMs !== null) return;
+    const now = new Date();
+    now.setSeconds(0, 0);
+    const defaultEnd = Math.max(startDateMs + 60 * 60 * 1000, now.getTime());
+    const clampedEnd = Math.min(Date.now(), defaultEnd);
+    setEndInputValue(toDatetimeLocalValue(clampedEnd));
+    onChangeEndDateMs(clampedEnd);
+  };
+
   const handleQuickPresetDays = (days: number) => {
-    const target = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+    const anchorEnd = endDateMs ?? Date.now();
+    const target = new Date(anchorEnd - days * 24 * 60 * 60 * 1000);
     target.setMinutes(0, 0, 0);
     const ms = target.getTime();
     onChangeStartDateMs(ms);
-    onRunBacktest(ms, false);
+    onRunBacktest(ms, endDateMs, false);
   };
 
   const activePresetDays = useMemo(() => {
-    const diffDays = (Date.now() - startDateMs) / (24 * 60 * 60 * 1000);
+    const anchorEnd = endDateMs ?? Date.now();
+    const diffDays = (anchorEnd - startDateMs) / (24 * 60 * 60 * 1000);
     return (
       QUICK_RANGE_DAYS.find((d) => Math.abs(diffDays - d) < 0.25) ?? null
     );
-  }, [startDateMs]);
+  }, [startDateMs, endDateMs]);
 
-  const maxDateAttr = toDatetimeLocalValue(Date.now() - 60_000);
+  const nowMsAttr = Date.now();
+  const maxStartAttr = toDatetimeLocalValue((endDateMs ?? nowMsAttr) - 60_000);
+  const maxEndAttr = toDatetimeLocalValue(nowMsAttr);
+  const minEndAttr = toDatetimeLocalValue(startDateMs + 60_000);
 
   // Empty State
   if (portfolio.runtimes.length === 0) {
@@ -497,10 +574,11 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({
         aria-label="Backtest Summary and Controls"
         className="bg-[#0E1420] border border-slate-800/80 rounded-xl overflow-hidden"
       >
-        {/* Top Action & Start Date Control Bar */}
+        {/* Top Action & Date Range Control Bar */}
         <div className="px-3.5 sm:px-4 py-3 border-b border-slate-800/80 flex flex-col gap-3">
-          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
-            <div className="flex items-center justify-between lg:justify-start gap-2.5 min-w-0">
+          {/* Row 1: Title, Capital Summary & Primary Actions */}
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+            <div className="flex items-center justify-between sm:justify-start gap-2.5 min-w-0">
               <div className="flex items-center gap-2 min-w-0">
                 <History className="w-4 h-4 text-sky-400 shrink-0" />
                 <h1 className="text-sm font-semibold text-slate-100 whitespace-nowrap">
@@ -526,19 +604,59 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({
                 <>
                   <span
                     aria-hidden="true"
-                    className="hidden xl:inline text-slate-700 text-xs shrink-0"
+                    className="hidden lg:inline text-slate-700 text-xs shrink-0"
                   >
                     ·
                   </span>
-                  <span className="hidden xl:inline text-xs font-mono tabular-nums text-slate-500 whitespace-nowrap shrink-0">
+                  <span className="hidden lg:inline text-xs font-mono tabular-nums text-slate-500 whitespace-nowrap shrink-0">
                     Run {formatShortDateTime(lastRunAtMs)}
                   </span>
                 </>
               )}
             </div>
 
-            {/* Start Date Picker + Quick Presets + Run Backtest CTA */}
-            <div className="flex flex-col sm:flex-row sm:items-center gap-2 shrink-0">
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => onRunBacktest(startDateMs, endDateMs, true)}
+                disabled={isRunning}
+                className="flex-1 sm:flex-none h-8 px-3 inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-950 bg-sky-400 hover:bg-sky-300 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+              >
+                {isRunning ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    <span>
+                      Running{' '}
+                      {progress.total > 0
+                        ? `${progress.done}/${progress.total}`
+                        : '...'}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-3.5 h-3.5 shrink-0" />
+                    <span>Run Backtest</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={onGoToLab}
+                className="h-8 px-2.5 md:px-3 inline-flex items-center justify-center gap-1.5 text-xs font-medium text-slate-200 bg-[#090D16] hover:bg-slate-800 border border-slate-700/90 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <span>
+                  Add<span className="hidden md:inline"> Strategy</span>
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {/* Row 2: Start Date + End Date (Now | Custom) + Quick Presets */}
+          <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-2.5 pt-2.5 border-t border-slate-800/60">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              {/* Start Date */}
               <div className="flex items-center gap-1.5 min-w-0">
                 <label
                   htmlFor="backtest-start-date"
@@ -550,83 +668,104 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({
                 <input
                   id="backtest-start-date"
                   type="datetime-local"
-                  max={maxDateAttr}
-                  value={dateInputValue}
-                  onChange={(e) => handleDateChange(e.target.value)}
-                  className="flex-1 sm:flex-none h-8 px-2 text-xs font-mono tabular-nums text-slate-100 bg-[#090D16] border border-slate-700/90 rounded-lg focus:outline-none focus:border-sky-500/70 [color-scheme:dark]"
+                  max={maxStartAttr}
+                  value={startInputValue}
+                  onChange={(e) => handleStartDateChange(e.target.value)}
+                  className="h-8 px-2 text-xs font-mono tabular-nums text-slate-100 bg-[#090D16] border border-slate-700/90 rounded-lg focus:outline-none focus:border-sky-500/70 [color-scheme:dark]"
                 />
               </div>
 
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => onRunBacktest(startDateMs, true)}
-                  disabled={isRunning}
-                  className="flex-1 sm:flex-none h-8 px-3 inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-950 bg-sky-400 hover:bg-sky-300 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
-                >
-                  {isRunning ? (
-                    <>
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
-                      <span>
-                        Running{' '}
-                        {progress.total > 0
-                          ? `${progress.done}/${progress.total}`
-                          : '...'}
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <Play className="w-3.5 h-3.5 shrink-0" />
-                      <span>Run Backtest</span>
-                    </>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={onGoToLab}
-                  className="h-8 px-2.5 md:px-3 inline-flex items-center justify-center gap-1.5 text-xs font-medium text-slate-200 bg-[#090D16] hover:bg-slate-800 border border-slate-700/90 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                  <span>
-                    Add<span className="hidden md:inline"> Strategy</span>
-                  </span>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Quick Past-Window Presets Row */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/60">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap shrink-0">
-                Quick Start
-              </span>
-              <div
-                role="group"
-                aria-label="Quick Start Date Presets"
-                className="inline-flex items-center bg-[#090D16] border border-slate-800 rounded-md p-0.5"
+              <span
+                aria-hidden="true"
+                className="hidden sm:inline text-slate-600 font-mono text-xs"
               >
-                {QUICK_RANGE_DAYS.map((days) => (
+                →
+              </span>
+
+              {/* End Date Mode (Current Time / Now vs Custom Date) */}
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                <span className="text-xs text-slate-400 whitespace-nowrap shrink-0">
+                  End
+                </span>
+                <div
+                  role="group"
+                  aria-label="Backtest End Mode"
+                  className="inline-flex items-center h-8 bg-[#090D16] border border-slate-700/90 rounded-lg p-0.5 shrink-0"
+                >
                   <button
-                    key={days}
                     type="button"
                     disabled={isRunning}
-                    onClick={() => handleQuickPresetDays(days)}
-                    className={`px-2 py-0.5 text-[11px] font-mono font-medium rounded transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 ${
-                      activePresetDays === days
+                    onClick={handleUseCurrentTime}
+                    className={`h-full px-2.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                      endDateMs === null
                         ? 'bg-sky-500/20 text-sky-300'
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    {days}D
+                    Now
                   </button>
-                ))}
+                  <button
+                    type="button"
+                    disabled={isRunning}
+                    onClick={handleUseCustomEndDate}
+                    className={`h-full px-2.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                      endDateMs !== null
+                        ? 'bg-sky-500/20 text-sky-300'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    Custom
+                  </button>
+                </div>
+
+                {endDateMs !== null && (
+                  <input
+                    id="backtest-end-date"
+                    type="datetime-local"
+                    aria-label="Backtest End Date"
+                    min={minEndAttr}
+                    max={maxEndAttr}
+                    value={endInputValue}
+                    onChange={(e) => handleEndDateChange(e.target.value)}
+                    className="h-8 px-2 text-xs font-mono tabular-nums text-slate-100 bg-[#090D16] border border-slate-700/90 rounded-lg focus:outline-none focus:border-sky-500/70 [color-scheme:dark]"
+                  />
+                )}
               </div>
             </div>
 
-            <div className="text-[11px] font-mono tabular-nums text-slate-500 whitespace-nowrap">
-              Window {formatShortDateTime(startDateMs)} → Now
+            {/* Quick Past-Window Presets + Active Window Readout */}
+            <div className="flex flex-wrap items-center justify-between xl:justify-end gap-2.5 shrink-0">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap shrink-0">
+                  Range
+                </span>
+                <div
+                  role="group"
+                  aria-label="Quick Range Presets"
+                  className="inline-flex items-center bg-[#090D16] border border-slate-800 rounded-md p-0.5"
+                >
+                  {QUICK_RANGE_DAYS.map((days) => (
+                    <button
+                      key={days}
+                      type="button"
+                      disabled={isRunning}
+                      onClick={() => handleQuickPresetDays(days)}
+                      className={`px-2 py-0.5 text-[11px] font-mono font-medium rounded transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                        activePresetDays === days
+                          ? 'bg-sky-500/20 text-sky-300'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {days}D
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="text-[11px] font-mono tabular-nums text-slate-500 whitespace-nowrap">
+                {formatShortDateTime(startDateMs)} →{' '}
+                {endDateMs !== null ? formatShortDateTime(endDateMs) : 'Now'}
+              </div>
             </div>
           </div>
         </div>
@@ -811,12 +950,69 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({
             <h2 className="text-sm font-semibold text-slate-100 whitespace-nowrap">
               Backtest Queue ({totalBots})
             </h2>
-            <span className="hidden sm:inline text-xs text-slate-500 truncate">
-              Adjust Capital, Size &amp; Leverage inline for instant recalculation · click a row to filter trades
+            <span className="hidden xl:inline text-xs text-slate-500 truncate">
+              Edit Capital, Size, Lev, Fee &amp; Slippage inline for instant recalculation
             </span>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {(() => {
+              const firstFee = portfolio.runtimes[0]?.bot.feeRate ?? null;
+              const sharedFee =
+                firstFee !== null &&
+                portfolio.runtimes.every(
+                  (r) => Math.abs(r.bot.feeRate - firstFee) < 1e-7
+                )
+                  ? firstFee
+                  : null;
+              const firstSlip = portfolio.runtimes[0]?.bot.slippageRate ?? null;
+              const sharedSlip =
+                firstSlip !== null &&
+                portfolio.runtimes.every(
+                  (r) => Math.abs(r.bot.slippageRate - firstSlip) < 1e-7
+                )
+                  ? firstSlip
+                  : null;
+              return (
+                <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1">
+                    <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap">
+                      All Fee
+                    </span>
+                    <BotOptionDropdown
+                      value={sharedFee}
+                      options={FEE_RATE_OPTIONS}
+                      formatOption={formatRatePct}
+                      placeholder="Mixed"
+                      ariaLabel="Set trading fee for all backtest pairs"
+                      title="Apply Trading Fee (%) to all backtest pairs"
+                      accent="slate"
+                      onChange={(feeRate) =>
+                        onUpdateAllBotsSettings({ feeRate })
+                      }
+                    />
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap">
+                      Slip
+                    </span>
+                    <BotOptionDropdown
+                      value={sharedSlip}
+                      options={SLIPPAGE_RATE_OPTIONS}
+                      formatOption={formatRatePct}
+                      placeholder="Mixed"
+                      ariaLabel="Set slippage for all backtest pairs"
+                      title="Apply Slippage (%) to all backtest pairs"
+                      accent="slate"
+                      onChange={(slippageRate) =>
+                        onUpdateAllBotsSettings({ slippageRate })
+                      }
+                    />
+                  </div>
+                </div>
+              );
+            })()}
+
             {selectedBotFilter !== 'ALL' && (
               <button
                 type="button"
@@ -837,12 +1033,13 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse min-w-[980px]">
+          <table className="w-full text-left border-collapse min-w-[1120px]">
             <thead>
               <tr className="border-b border-slate-800/70 bg-[#0B101B]/70 text-[11px] font-medium text-slate-400">
                 <th className="py-2.5 pl-4 pr-3">Pair &amp; Strategy</th>
                 <th className="py-2.5 px-3">Tested Period</th>
                 <th className="py-2.5 px-3">Capital · Size · Lev</th>
+                <th className="py-2.5 px-3">Fee · Slip</th>
                 <th className="py-2.5 px-3 text-right">Profit / Loss</th>
                 <th className="py-2.5 px-3 text-right">Win Rate</th>
                 <th className="py-2.5 px-3 text-right">Max Drawdown</th>
@@ -862,6 +1059,18 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({
                 const levOptions = LEVERAGE_OPTIONS.includes(bot.leverage)
                   ? LEVERAGE_OPTIONS
                   : [...LEVERAGE_OPTIONS, bot.leverage].sort((a, b) => a - b);
+                const feeOptions = FEE_RATE_OPTIONS.some(
+                  (f) => Math.abs(f - bot.feeRate) < 1e-7
+                )
+                  ? FEE_RATE_OPTIONS
+                  : [...FEE_RATE_OPTIONS, bot.feeRate].sort((a, b) => a - b);
+                const slipOptions = SLIPPAGE_RATE_OPTIONS.some(
+                  (s) => Math.abs(s - bot.slippageRate) < 1e-7
+                )
+                  ? SLIPPAGE_RATE_OPTIONS
+                  : [...SLIPPAGE_RATE_OPTIONS, bot.slippageRate].sort(
+                      (a, b) => a - b
+                    );
 
                 return (
                   <tr
@@ -910,8 +1119,6 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({
                                 ? `${rt.evaluatedBars.toLocaleString()} bars`
                                 : 'Pending run'}
                         </span>
-                        <span>·</span>
-                        <span>Fee {(bot.feeRate * 100).toFixed(2)}%</span>
                         {rt.openPosition && (
                           <>
                             <span>·</span>
@@ -1000,9 +1207,42 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({
                         <span className="text-slate-300">
                           {formatCurrency(rt.finalEquity)}
                         </span>
-                        {rt.totalCosts > 0 && (
-                          <span> · Fee {formatCurrency(rt.totalCosts)}</span>
-                        )}
+                      </div>
+                    </td>
+
+                    {/* Editable Fee (%) & Slippage (%) */}
+                    <td
+                      className="py-3 px-3 align-middle whitespace-nowrap"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <BotOptionDropdown
+                          value={bot.feeRate}
+                          options={feeOptions}
+                          formatOption={formatRatePct}
+                          ariaLabel="Trading fee percentage"
+                          title="Trading Fee (%)"
+                          accent="slate"
+                          onChange={(feeRate) =>
+                            onUpdateBotSettings(bot.id, { feeRate })
+                          }
+                        />
+                        <BotOptionDropdown
+                          value={bot.slippageRate}
+                          options={slipOptions}
+                          formatOption={formatRatePct}
+                          ariaLabel="Slippage percentage"
+                          title="Slippage (%)"
+                          accent="slate"
+                          onChange={(slippageRate) =>
+                            onUpdateBotSettings(bot.id, { slippageRate })
+                          }
+                        />
+                      </div>
+                      <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500">
+                        {rt.totalCosts > 0
+                          ? `Paid ${formatCurrency(rt.totalCosts)}`
+                          : 'No fees yet'}
                       </div>
                     </td>
 

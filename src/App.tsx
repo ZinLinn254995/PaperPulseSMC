@@ -1478,12 +1478,15 @@ export default function App() {
             portfolio={backtest.portfolio}
             startDateMs={backtest.startDateMs}
             onChangeStartDateMs={backtest.setStartDateMs}
+            endDateMs={backtest.endDateMs}
+            onChangeEndDateMs={backtest.setEndDateMs}
             isRunning={backtest.isRunning}
             progress={backtest.progress}
             lastRunAtMs={backtest.lastRunAtMs}
             highlightBotId={highlightBacktestBotId}
             onRunBacktest={backtest.runBacktest}
             onUpdateBotSettings={backtest.updateBotSettings}
+            onUpdateAllBotsSettings={backtest.updateAllBotsSettings}
             onRemoveBot={backtest.removeBot}
             onClearAll={backtest.clearAllBots}
             onGoToLab={() => {
@@ -1502,6 +1505,7 @@ export default function App() {
             isSyncing={liveTest.isSyncing}
             highlightBotId={highlightBotId}
             onUpdateBotSettings={liveTest.updateBotSettings}
+            onUpdateAllBotsSettings={liveTest.updateAllBotsSettings}
             onToggleBot={liveTest.toggleBotRunning}
             onPauseAll={liveTest.pauseAllBots}
             onResumeAll={liveTest.resumeAllBots}
