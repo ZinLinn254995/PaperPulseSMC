@@ -6,7 +6,7 @@ import {
   FlaskConical,
   ListOrdered,
   RefreshCw,
-  SlidersHorizontal,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   AutoTradeConfig,
@@ -135,7 +135,9 @@ export const StrategyLabPanel: React.FC<StrategyLabPanelProps> = ({
   onLabResultsChange,
   t,
 }) => {
-  const [autoTune, setAutoTune] = useState<boolean>(true);
+  const [lossLearning, setLossLearning] = useState<boolean>(
+    config.lossLearning !== false
+  );
   const [isExpanded, setIsExpanded] = useState<boolean>(true);
   const [showDetails, setShowDetails] = useState<boolean>(false);
   const [isRunning, setIsRunning] = useState<boolean>(false);
@@ -150,7 +152,7 @@ export const StrategyLabPanel: React.FC<StrategyLabPanelProps> = ({
   const targetBars = candleRange > 0 ? candleRange : 300;
 
   const executeLab = useCallback(
-    async (nextAutoTune: boolean) => {
+    async (nextLossLearning: boolean) => {
       setIsRunning(true);
       setErrorMsg(null);
       try {
@@ -188,7 +190,7 @@ export const StrategyLabPanel: React.FC<StrategyLabPanelProps> = ({
           testBars: targetBars,
           exactStartTime: null,
           livePrice: mark,
-          autoTune: nextAutoTune,
+          lossLearning: nextLossLearning,
         });
         setResult(out);
         onLabResultsChange?.(out.rows);
@@ -207,7 +209,7 @@ export const StrategyLabPanel: React.FC<StrategyLabPanelProps> = ({
   useEffect(() => {
     if (candles.length < 45) return;
     const timer = window.setTimeout(() => {
-      void executeLab(autoTune);
+      void executeLab(lossLearning);
     }, 50);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -220,7 +222,7 @@ export const StrategyLabPanel: React.FC<StrategyLabPanelProps> = ({
     config.feeRate,
     config.slippageRate,
     candleRange,
-    autoTune,
+    lossLearning,
     candles.length,
   ]);
 
@@ -265,22 +267,22 @@ export const StrategyLabPanel: React.FC<StrategyLabPanelProps> = ({
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => setAutoTune((v) => !v)}
-            title="Automatically finds the best TP & Stop settings for each strategy"
+            onClick={() => setLossLearning((v) => !v)}
+            title="Zero-lookahead Loss-Feedback Learning: skips losing context patterns and trims size on loss streaks"
             className={`h-8 px-2.5 flex items-center gap-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              autoTune
-                ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+              lossLearning
+                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
                 : 'bg-[#090D16] border-slate-800 text-slate-400 hover:text-slate-200'
             }`}
           >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span>Auto-Tune{autoTune ? ' · On' : ' · Off'}</span>
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>Loss Learn{lossLearning ? ' · On' : ' · Off'}</span>
           </button>
 
           <button
             type="button"
             disabled={isRunning}
-            onClick={() => void executeLab(autoTune)}
+            onClick={() => void executeLab(lossLearning)}
             className="h-8 px-2.5 flex items-center gap-1.5 text-xs font-medium text-slate-200 bg-[#151D2B] hover:bg-slate-800 border border-slate-700 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
           >
             <RefreshCw
@@ -454,19 +456,6 @@ export const StrategyLabPanel: React.FC<StrategyLabPanelProps> = ({
                             >
                               {rating.text}
                             </span>
-                            {row.wasTuned && (
-                              <>
-                                <span
-                                  aria-hidden="true"
-                                  className="text-slate-600 text-xs"
-                                >
-                                  ·
-                                </span>
-                                <span className="text-xs text-sky-400/90">
-                                  Auto-Tuned
-                                </span>
-                              </>
-                            )}
                           </div>
                           <p className="mt-0.5 text-xs text-slate-400 leading-snug">
                             {desc}

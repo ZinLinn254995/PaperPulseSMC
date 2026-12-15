@@ -11,6 +11,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   Trash2,
   Wallet,
 } from 'lucide-react';
@@ -56,10 +57,14 @@ interface LiveTestPortfolioData {
   pausedBotsCount: number;
   openPositionsCount: number;
   pendingLimitsCount: number;
+  totalSkippedSignals: number;
+  totalBrakeScaledTrades: number;
 }
 
 interface LiveTestPageProps {
   portfolio: LiveTestPortfolioData;
+  lossLearning: boolean;
+  onToggleLossLearning: () => void;
   feedStatus: FeedStatus;
   isSyncing: boolean;
   highlightBotId: string | null;
@@ -394,6 +399,8 @@ function formatReasonLabel(reason: ClosedTradeReason): {
 
 export const LiveTestPage: React.FC<LiveTestPageProps> = ({
   portfolio,
+  lossLearning,
+  onToggleLossLearning,
   feedStatus,
   isSyncing,
   highlightBotId,
@@ -825,6 +832,20 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={onToggleLossLearning}
+              title="Zero-lookahead Loss-Feedback Learning: skips losing context patterns and trims size on loss streaks"
+              className={`h-7 px-2 inline-flex items-center gap-1 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                lossLearning
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/20'
+                  : 'bg-[#090D16] border-slate-700/90 text-slate-400 hover:text-slate-200 hover:bg-slate-800'
+              }`}
+            >
+              <ShieldCheck className="w-3 h-3 shrink-0" />
+              <span>Loss Learn {lossLearning ? 'On' : 'Off'}</span>
+            </button>
+
             {(() => {
               const firstFee = portfolio.runtimes[0]?.bot.feeRate ?? null;
               const sharedFee =
@@ -981,11 +1002,6 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
                         <span className="font-medium text-slate-200 whitespace-nowrap">
                           {strategyName}
                         </span>
-                        {bot.wasTuned && (
-                          <span className="text-[11px] font-mono text-sky-400 whitespace-nowrap">
-                            Tuned
-                          </span>
-                        )}
                       </div>
                       <div className="mt-0.5 pl-4 flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-slate-500 whitespace-nowrap">
                         <span>{bot.isRunning ? 'Running' : 'Paused'}</span>
@@ -994,6 +1010,14 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
                           <Clock className="w-3 h-3" />
                           {elapsed}
                         </span>
+                        {lossLearning && rt.skippedSignals > 0 && (
+                          <>
+                            <span>·</span>
+                            <span className="text-emerald-400/90">
+                              Skipped {rt.skippedSignals}
+                            </span>
+                          </>
+                        )}
                       </div>
                     </td>
 

@@ -2,7 +2,6 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { createPortal } from 'react-dom';
 import {
   ArrowUpRight,
-  Calendar,
   Check,
   ChevronDown,
   FlaskConical,
@@ -10,6 +9,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import {
@@ -17,6 +17,7 @@ import {
   BacktestBotRuntime,
   BacktestClosedTrade,
   BacktestOpenPositionItem,
+  BacktestPeriod,
   ClosedTradeReason,
 } from '../types/trading';
 import {
@@ -51,23 +52,22 @@ export interface BacktestPortfolioData {
   loadingBotsCount: number;
   needsRunCount: number;
   openPositionsCount: number;
+  totalSkippedSignals: number;
+  totalBrakeScaledTrades: number;
+  topBlockedBuckets: string[];
 }
 
 interface BacktestPageProps {
   portfolio: BacktestPortfolioData;
-  startDateMs: number;
-  onChangeStartDateMs: (nextMs: number) => void;
-  endDateMs: number | null;
-  onChangeEndDateMs: (nextMs: number | null) => void;
+  period: BacktestPeriod;
+  onSelectPeriod: (nextPeriod: BacktestPeriod) => void;
+  lossLearning: boolean;
+  onToggleLossLearning: () => void;
   isRunning: boolean;
   progress: { done: number; total: number };
   lastRunAtMs: number | null;
   highlightBotId: string | null;
-  onRunBacktest: (
-    overrideStartMs?: number,
-    overrideEndMs?: number | null,
-    forceRefetch?: boolean
-  ) => void;
+  onRunBacktest: (overridePeriod?: BacktestPeriod, forceRefetch?: boolean) => void;
   onUpdateBotSettings: (
     botId: string,
     patch: {
@@ -95,6 +95,7 @@ const LEVERAGE_OPTIONS = [1, 2, 3, 5, 10, 20];
 const FEE_RATE_OPTIONS = [0, 0.0002, 0.0004, 0.0005, 0.00075, 0.001, 0.0015, 0.002];
 const SLIPPAGE_RATE_OPTIONS = [0, 0.0001, 0.0002, 0.0003, 0.0005, 0.001, 0.0015, 0.002];
 const QUICK_RANGE_DAYS = [3, 7, 14, 30, 60, 90];
+const MIN_BACKTEST_YEAR = 2020;
 
 function formatRatePct(rate: number): string {
   const pct = rate * 100;
@@ -102,22 +103,17 @@ function formatRatePct(rate: number): string {
   return `${Number(pct.toFixed(3))}%`;
 }
 
-function toDatetimeLocalValue(ms: number): string {
-  const d = new Date(ms);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
 function formatShortDateTime(ms: number): string {
   const d = new Date(ms);
   const pad = (n: number) => String(n).padStart(2, '0');
-  return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const yy = String(d.getFullYear()).slice(-2);
+  return `${yy}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 function formatShortDate(ms: number): string {
   const d = new Date(ms);
   const pad = (n: number) => String(n).padStart(2, '0');
-  return `${pad(d.getMonth() + 1)}/${pad(d.getDate())}`;
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
 function formatProfitFactor(pf: number | null): string {
@@ -393,10 +389,10 @@ const BotOptionDropdown: React.FC<BotOptionDropdownProps> = ({
 
 export const BacktestPage: React.FC<BacktestPageProps> = ({
   portfolio,
-  startDateMs,
-  onChangeStartDateMs,
-  endDateMs,
-  onChangeEndDateMs,
+  period,
+  onSelectPeriod,
+  lossLearning,
+  onToggleLossLearning,
   isRunning,
   progress,
   lastRunAtMs,
@@ -411,40 +407,36 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({
 }) => {
   const [selectedBotFilter, setSelectedBotFilter] = useState<string>('ALL');
   const [outcomeFilter, setOutcomeFilter] = useState<TradeOutcomeFilter>('ALL');
-  const [startInputValue, setStartInputValue] = useState<string>(() =>
-    toDatetimeLocalValue(startDateMs)
-  );
-  const [endInputValue, setEndInputValue] = useState<string>(() =>
-    toDatetimeLocalValue(endDateMs ?? Date.now())
-  );
-  const autoRanBotsRef = useRef<string>('');
+  const autoRanKeyRef = useRef<string>('');
 
-  useEffect(() => {
-    setStartInputValue(toDatetimeLocalValue(startDateMs));
-  }, [startDateMs]);
-
-  useEffect(() => {
-    if (endDateMs !== null) {
-      setEndInputValue(toDatetimeLocalValue(endDateMs));
+  const currentYear = new Date().getFullYear();
+  const availableYears = useMemo(() => {
+    const years: number[] = [];
+    for (let y = MIN_BACKTEST_YEAR; y <= currentYear; y += 1) {
+      years.push(y);
     }
-  }, [endDateMs]);
+    return years;
+  }, [currentYear]);
 
-  // Automatically run when entering Backtest page or when new coins are added to the queue
+  const periodKey =
+    period.kind === 'year' ? `year_${period.year}` : `days_${period.days}`;
+
+  // Automatically run when entering Backtest page or when new coins are queued for the active period
   const botsSignature = useMemo(() => {
     if (portfolio.needsRunCount === 0) return '';
-    return portfolio.runtimes.map((r) => r.bot.id).join(',');
-  }, [portfolio.needsRunCount, portfolio.runtimes]);
+    return `${periodKey}__${portfolio.runtimes.map((r) => r.bot.id).join(',')}`;
+  }, [portfolio.needsRunCount, portfolio.runtimes, periodKey]);
 
   useEffect(() => {
     if (
       !isRunning &&
       botsSignature &&
-      autoRanBotsRef.current !== botsSignature
+      autoRanKeyRef.current !== botsSignature
     ) {
-      autoRanBotsRef.current = botsSignature;
-      onRunBacktest(startDateMs, endDateMs, false);
+      autoRanKeyRef.current = botsSignature;
+      onRunBacktest(period, false);
     }
-  }, [isRunning, botsSignature, onRunBacktest, startDateMs, endDateMs]);
+  }, [isRunning, botsSignature, onRunBacktest, period]);
 
   useEffect(() => {
     if (
@@ -479,60 +471,121 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({
     });
   }, [portfolio.allClosedTrades, selectedBotFilter, outcomeFilter]);
 
-  const handleStartDateChange = (raw: string) => {
-    setStartInputValue(raw);
-    const parsed = new Date(raw).getTime();
-    const upperBound = (endDateMs ?? Date.now()) - 60_000;
-    if (Number.isFinite(parsed) && parsed < upperBound) {
-      onChangeStartDateMs(parsed);
+  const activeWindowLabel = useMemo(() => {
+    if (period.kind === 'year') {
+      return period.year < currentYear
+        ? `${period.year}-01-01 → ${period.year}-12-31`
+        : `${period.year}-01-01 → Now`;
     }
-  };
+    const startMs = Date.now() - period.days * 24 * 60 * 60 * 1000;
+    return `Last ${period.days}D · ${formatShortDate(startMs)} → Now`;
+  }, [period, currentYear]);
 
-  const handleEndDateChange = (raw: string) => {
-    setEndInputValue(raw);
-    const parsed = new Date(raw).getTime();
-    const now = Date.now();
-    if (Number.isFinite(parsed) && parsed <= now + 60_000) {
-      onChangeEndDateMs(Math.min(now, parsed));
+  // Loss Post-Mortem Analytics (respects selectedBotFilter)
+  const postMortem = useMemo(() => {
+    const scopeTrades =
+      selectedBotFilter === 'ALL'
+        ? portfolio.allClosedTrades
+        : portfolio.allClosedTrades.filter(
+            (tr) => tr.botId === selectedBotFilter
+          );
+    const scopeRuntimes =
+      selectedBotFilter === 'ALL'
+        ? portfolio.runtimes
+        : portfolio.runtimes.filter((r) => r.bot.id === selectedBotFilter);
+
+    type BucketStat = {
+      label: string;
+      count: number;
+      wins: number;
+      netPnl: number;
+    };
+    const makeStat = (label: string): BucketStat => ({
+      label,
+      count: 0,
+      wins: 0,
+      netPnl: 0,
+    });
+    const addTrade = (b: BucketStat, pnl: number) => {
+      b.count += 1;
+      if (pnl > 0) b.wins += 1;
+      b.netPnl += pnl;
+    };
+
+    const withTrend = makeStat('With Trend');
+    const counterTrend = makeStat('Counter-Trend');
+    const trending = makeStat('Trending');
+    const chop = makeStat('Sideways / Chop');
+    const longSide = makeStat('LONG');
+    const shortSide = makeStat('SHORT');
+
+    let stopLossCount = 0;
+    let stopOutCount = 0;
+    let totalFeesAndSlip = 0;
+    let grossProfit = 0;
+
+    for (const tr of scopeTrades) {
+      if (tr.entryTrendAlign === 'WITH_TREND') addTrade(withTrend, tr.pnl);
+      else if (tr.entryTrendAlign === 'COUNTER_TREND')
+        addTrade(counterTrend, tr.pnl);
+
+      if (tr.entryRegime === 'TRENDING') addTrade(trending, tr.pnl);
+      else if (tr.entryRegime === 'CHOP') addTrade(chop, tr.pnl);
+
+      if (tr.side === 'LONG') addTrade(longSide, tr.pnl);
+      else addTrade(shortSide, tr.pnl);
+
+      if (tr.closedReason === 'STOP_LOSS') stopLossCount += 1;
+      if (tr.closedReason === 'STOP_OUT') stopOutCount += 1;
+      totalFeesAndSlip += (tr.fee ?? 0) + (tr.slippageCost ?? 0);
+      if (tr.grossPnl > 0) grossProfit += tr.grossPnl;
     }
-  };
 
-  const handleUseCurrentTime = () => {
-    onChangeEndDateMs(null);
-    onRunBacktest(startDateMs, null, false);
-  };
+    let skippedSignals = 0;
+    let brakeScaledTrades = 0;
+    const bucketFreq = new Map<string, number>();
+    for (const r of scopeRuntimes) {
+      skippedSignals += r.skippedSignals;
+      brakeScaledTrades += r.brakeScaledTrades;
+      for (const b of r.blockedBuckets) {
+        bucketFreq.set(b, (bucketFreq.get(b) ?? 0) + 1);
+      }
+    }
+    const blockedBuckets = Array.from(bucketFreq.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
+      .map(([label]) => label);
 
-  const handleUseCustomEndDate = () => {
-    if (endDateMs !== null) return;
-    const now = new Date();
-    now.setSeconds(0, 0);
-    const defaultEnd = Math.max(startDateMs + 60 * 60 * 1000, now.getTime());
-    const clampedEnd = Math.min(Date.now(), defaultEnd);
-    setEndInputValue(toDatetimeLocalValue(clampedEnd));
-    onChangeEndDateMs(clampedEnd);
-  };
+    const leakCandidates = [
+      withTrend,
+      counterTrend,
+      trending,
+      chop,
+      longSide,
+      shortSide,
+    ].filter((b) => b.count > 0 && b.netPnl < 0);
+    leakCandidates.sort((a, b) => a.netPnl - b.netPnl);
+    const topLeak = leakCandidates[0] ?? null;
 
-  const handleQuickPresetDays = (days: number) => {
-    const anchorEnd = endDateMs ?? Date.now();
-    const target = new Date(anchorEnd - days * 24 * 60 * 60 * 1000);
-    target.setMinutes(0, 0, 0);
-    const ms = target.getTime();
-    onChangeStartDateMs(ms);
-    onRunBacktest(ms, endDateMs, false);
-  };
-
-  const activePresetDays = useMemo(() => {
-    const anchorEnd = endDateMs ?? Date.now();
-    const diffDays = (anchorEnd - startDateMs) / (24 * 60 * 60 * 1000);
-    return (
-      QUICK_RANGE_DAYS.find((d) => Math.abs(diffDays - d) < 0.25) ?? null
-    );
-  }, [startDateMs, endDateMs]);
-
-  const nowMsAttr = Date.now();
-  const maxStartAttr = toDatetimeLocalValue((endDateMs ?? nowMsAttr) - 60_000);
-  const maxEndAttr = toDatetimeLocalValue(nowMsAttr);
-  const minEndAttr = toDatetimeLocalValue(startDateMs + 60_000);
+    return {
+      totalTrades: scopeTrades.length,
+      withTrend,
+      counterTrend,
+      trending,
+      chop,
+      longSide,
+      shortSide,
+      stopLossCount,
+      stopOutCount,
+      totalFeesAndSlip,
+      feeToGrossPct:
+        grossProfit > 0 ? (totalFeesAndSlip / grossProfit) * 100 : null,
+      skippedSignals,
+      brakeScaledTrades,
+      blockedBuckets,
+      topLeak,
+    };
+  }, [portfolio.allClosedTrades, portfolio.runtimes, selectedBotFilter]);
 
   // Empty State
   if (portfolio.runtimes.length === 0) {
@@ -550,7 +603,8 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({
         <p className="mt-2 text-sm text-slate-400 max-w-md leading-relaxed">
           Select strategies across coin pairs in Strategy Lab and click{' '}
           <span className="text-slate-200 font-medium">+ Backtest</span> to queue
-          them here, then pick a past Start Date to simulate all pairs together.
+          them here, then test by Year ({MIN_BACKTEST_YEAR}–{currentYear}) or
+          Last 3D–90D.
         </p>
 
         <button
@@ -569,12 +623,12 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Zone 1: Backtest Start Date Controls & Overall 6-KPI Summary */}
+      {/* Zone 1: Backtest Period Controls & Overall 6-KPI Summary */}
       <section
         aria-label="Backtest Summary and Controls"
         className="bg-[#0E1420] border border-slate-800/80 rounded-xl overflow-hidden"
       >
-        {/* Top Action & Date Range Control Bar */}
+        {/* Top Action & Period Control Bar */}
         <div className="px-3.5 sm:px-4 py-3 border-b border-slate-800/80 flex flex-col gap-3">
           {/* Row 1: Title, Capital Summary & Primary Actions */}
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
@@ -615,10 +669,24 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({
               )}
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => onRunBacktest(startDateMs, endDateMs, true)}
+                onClick={onToggleLossLearning}
+                title="Zero-lookahead Loss-Feedback Learning: skips losing context patterns and trims size on loss streaks"
+                className={`h-8 px-2.5 inline-flex items-center justify-center gap-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  lossLearning
+                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/20'
+                    : 'bg-[#090D16] border-slate-700/90 text-slate-400 hover:text-slate-200 hover:bg-slate-800'
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                <span>Loss Learn {lossLearning ? 'On' : 'Off'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onRunBacktest(period, true)}
                 disabled={isRunning}
                 className="flex-1 sm:flex-none h-8 px-3 inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-950 bg-sky-400 hover:bg-sky-300 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
               >
@@ -653,119 +721,86 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({
             </div>
           </div>
 
-          {/* Row 2: Start Date + End Date (Now | Custom) + Quick Presets */}
+          {/* Row 2: Year Selector (2020..Current) + Rolling Last (3D..90D) */}
           <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-2.5 pt-2.5 border-t border-slate-800/60">
-            <div className="flex flex-wrap items-center gap-2 min-w-0">
-              {/* Start Date */}
-              <div className="flex items-center gap-1.5 min-w-0">
-                <label
-                  htmlFor="backtest-start-date"
-                  className="inline-flex items-center gap-1 text-xs text-slate-400 whitespace-nowrap shrink-0"
-                >
-                  <Calendar className="w-3.5 h-3.5 text-slate-500" />
-                  <span>Start</span>
-                </label>
-                <input
-                  id="backtest-start-date"
-                  type="datetime-local"
-                  max={maxStartAttr}
-                  value={startInputValue}
-                  onChange={(e) => handleStartDateChange(e.target.value)}
-                  className="h-8 px-2 text-xs font-mono tabular-nums text-slate-100 bg-[#090D16] border border-slate-700/90 rounded-lg focus:outline-none focus:border-sky-500/70 [color-scheme:dark]"
-                />
-              </div>
-
-              <span
-                aria-hidden="true"
-                className="hidden sm:inline text-slate-600 font-mono text-xs"
-              >
-                →
-              </span>
-
-              {/* End Date Mode (Current Time / Now vs Custom Date) */}
-              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                <span className="text-xs text-slate-400 whitespace-nowrap shrink-0">
-                  End
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2 min-w-0">
+              {/* Year Buttons: 2020 through Current Year */}
+              <div className="flex items-center gap-1.5 min-w-0 max-w-full overflow-x-auto">
+                <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap shrink-0">
+                  Year
                 </span>
                 <div
                   role="group"
-                  aria-label="Backtest End Mode"
-                  className="inline-flex items-center h-8 bg-[#090D16] border border-slate-700/90 rounded-lg p-0.5 shrink-0"
+                  aria-label="Backtest Year Selector"
+                  className="inline-flex items-center bg-[#090D16] border border-slate-800 rounded-lg p-0.5 shrink-0"
                 >
-                  <button
-                    type="button"
-                    disabled={isRunning}
-                    onClick={handleUseCurrentTime}
-                    className={`h-full px-2.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 ${
-                      endDateMs === null
-                        ? 'bg-sky-500/20 text-sky-300'
-                        : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    Now
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isRunning}
-                    onClick={handleUseCustomEndDate}
-                    className={`h-full px-2.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 ${
-                      endDateMs !== null
-                        ? 'bg-sky-500/20 text-sky-300'
-                        : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    Custom
-                  </button>
+                  {availableYears.map((yr) => {
+                    const isActive =
+                      period.kind === 'year' && period.year === yr;
+                    return (
+                      <button
+                        key={yr}
+                        type="button"
+                        disabled={isRunning}
+                        onClick={() =>
+                          onSelectPeriod({ kind: 'year', year: yr })
+                        }
+                        title={
+                          yr < currentYear
+                            ? `Full year ${yr} (${yr}-01-01 to ${yr}-12-31)`
+                            : `${yr} YTD (${yr}-01-01 to Now)`
+                        }
+                        className={`h-7 px-2.5 text-xs font-mono font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                          isActive
+                            ? 'bg-sky-500/20 text-sky-300 font-semibold'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {yr}
+                      </button>
+                    );
+                  })}
                 </div>
+              </div>
 
-                {endDateMs !== null && (
-                  <input
-                    id="backtest-end-date"
-                    type="datetime-local"
-                    aria-label="Backtest End Date"
-                    min={minEndAttr}
-                    max={maxEndAttr}
-                    value={endInputValue}
-                    onChange={(e) => handleEndDateChange(e.target.value)}
-                    className="h-8 px-2 text-xs font-mono tabular-nums text-slate-100 bg-[#090D16] border border-slate-700/90 rounded-lg focus:outline-none focus:border-sky-500/70 [color-scheme:dark]"
-                  />
-                )}
+              {/* Rolling Last N Days Presets: 3D | 7D | 14D | 30D | 60D | 90D */}
+              <div className="flex items-center gap-1.5 min-w-0 max-w-full overflow-x-auto">
+                <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap shrink-0">
+                  Last
+                </span>
+                <div
+                  role="group"
+                  aria-label="Rolling Last Days Presets"
+                  className="inline-flex items-center bg-[#090D16] border border-slate-800 rounded-lg p-0.5 shrink-0"
+                >
+                  {QUICK_RANGE_DAYS.map((days) => {
+                    const isActive =
+                      period.kind === 'days' && period.days === days;
+                    return (
+                      <button
+                        key={days}
+                        type="button"
+                        disabled={isRunning}
+                        onClick={() =>
+                          onSelectPeriod({ kind: 'days', days })
+                        }
+                        title={`Last ${days} days up to Now`}
+                        className={`h-7 px-2.5 text-xs font-mono font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                          isActive
+                            ? 'bg-sky-500/20 text-sky-300 font-semibold'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {days}D
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
 
-            {/* Quick Past-Window Presets + Active Window Readout */}
-            <div className="flex flex-wrap items-center justify-between xl:justify-end gap-2.5 shrink-0">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap shrink-0">
-                  Range
-                </span>
-                <div
-                  role="group"
-                  aria-label="Quick Range Presets"
-                  className="inline-flex items-center bg-[#090D16] border border-slate-800 rounded-md p-0.5"
-                >
-                  {QUICK_RANGE_DAYS.map((days) => (
-                    <button
-                      key={days}
-                      type="button"
-                      disabled={isRunning}
-                      onClick={() => handleQuickPresetDays(days)}
-                      className={`px-2 py-0.5 text-[11px] font-mono font-medium rounded transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 ${
-                        activePresetDays === days
-                          ? 'bg-sky-500/20 text-sky-300'
-                          : 'text-slate-400 hover:text-slate-200'
-                      }`}
-                    >
-                      {days}D
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="text-[11px] font-mono tabular-nums text-slate-500 whitespace-nowrap">
-                {formatShortDateTime(startDateMs)} →{' '}
-                {endDateMs !== null ? formatShortDateTime(endDateMs) : 'Now'}
-              </div>
+            <div className="text-[11px] font-mono tabular-nums text-slate-400 whitespace-nowrap shrink-0">
+              {activeWindowLabel}
             </div>
           </div>
         </div>
@@ -1103,11 +1138,6 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({
                         <span className="font-medium text-slate-200 whitespace-nowrap">
                           {strategyName}
                         </span>
-                        {bot.wasTuned && (
-                          <span className="text-[11px] font-mono text-sky-400 whitespace-nowrap">
-                            Tuned
-                          </span>
-                        )}
                       </div>
                       <div className="mt-0.5 flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-slate-500 whitespace-nowrap">
                         <span>
@@ -1119,6 +1149,14 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({
                                 ? `${rt.evaluatedBars.toLocaleString()} bars`
                                 : 'Pending run'}
                         </span>
+                        {lossLearning && rt.skippedSignals > 0 && (
+                          <>
+                            <span>·</span>
+                            <span className="text-emerald-400/90">
+                              Skipped {rt.skippedSignals}
+                            </span>
+                          </>
+                        )}
                         {rt.openPosition && (
                           <>
                             <span>·</span>
@@ -1382,6 +1420,205 @@ export const BacktestPage: React.FC<BacktestPageProps> = ({
           </table>
         </div>
       </section>
+
+      {/* Zone 2.5: Zero-Lookahead Loss Post-Mortem Analyzer */}
+      {(postMortem.totalTrades > 0 || postMortem.skippedSignals > 0) && (
+        <section
+          aria-label="Loss Post-Mortem Breakdown"
+          className="bg-[#0E1420] border border-slate-800/80 rounded-xl overflow-hidden"
+        >
+          <div className="px-3.5 sm:px-4 py-2.5 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <ShieldCheck
+                className={`w-4 h-4 shrink-0 ${
+                  lossLearning ? 'text-emerald-400' : 'text-slate-500'
+                }`}
+              />
+              <h2 className="text-sm font-semibold text-slate-100 whitespace-nowrap">
+                Loss Post-Mortem
+              </h2>
+              <span className="text-xs font-mono tabular-nums text-slate-500 truncate">
+                {selectedBotFilter === 'ALL'
+                  ? `All Pairs · ${postMortem.totalTrades} trades`
+                  : `${botById.get(selectedBotFilter)?.pair ?? ''} ${botById.get(selectedBotFilter)?.timeframe ?? ''} · ${postMortem.totalTrades} trades`}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono tabular-nums">
+              {postMortem.topLeak && (
+                <span className="text-rose-400 whitespace-nowrap">
+                  Top Leak: {postMortem.topLeak.label} (
+                  {formatCurrency(postMortem.topLeak.netPnl, true)})
+                </span>
+              )}
+              {lossLearning ? (
+                <span className="text-emerald-400/90 whitespace-nowrap">
+                  Skipped {postMortem.skippedSignals} weak · Braked{' '}
+                  {postMortem.brakeScaledTrades}
+                </span>
+              ) : (
+                <span className="text-amber-300/90 whitespace-nowrap">
+                  Loss Learn Off · Baseline
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-px bg-slate-800/70">
+            {/* 1. Macro Trend (EMA 200) */}
+            <div className="bg-[#0E1420] px-3.5 py-3 space-y-2">
+              <div className="text-[11px] font-medium text-slate-400">
+                Macro Trend (EMA 200)
+              </div>
+              {[postMortem.withTrend, postMortem.counterTrend].map((b) => {
+                const wr = b.count > 0 ? (b.wins / b.count) * 100 : null;
+                return (
+                  <div
+                    key={b.label}
+                    className="flex items-baseline justify-between gap-2 text-xs font-mono tabular-nums"
+                  >
+                    <div className="min-w-0 truncate">
+                      <span className="font-sans text-slate-200 font-medium">
+                        {b.label}
+                      </span>
+                      <span className="ml-1.5 text-[11px] text-slate-500">
+                        {b.count}t · {wr !== null ? `${wr.toFixed(0)}%` : '—'}
+                      </span>
+                    </div>
+                    <span
+                      className={`font-semibold whitespace-nowrap ${
+                        b.netPnl > 0
+                          ? 'text-emerald-400'
+                          : b.netPnl < 0
+                            ? 'text-rose-400'
+                            : 'text-slate-400'
+                      }`}
+                    >
+                      {b.count > 0 ? formatCurrency(b.netPnl, true) : '—'}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* 2. Market Regime (ADX) */}
+            <div className="bg-[#0E1420] px-3.5 py-3 space-y-2">
+              <div className="text-[11px] font-medium text-slate-400">
+                Market Regime (ADX)
+              </div>
+              {[postMortem.trending, postMortem.chop].map((b) => {
+                const wr = b.count > 0 ? (b.wins / b.count) * 100 : null;
+                return (
+                  <div
+                    key={b.label}
+                    className="flex items-baseline justify-between gap-2 text-xs font-mono tabular-nums"
+                  >
+                    <div className="min-w-0 truncate">
+                      <span className="font-sans text-slate-200 font-medium">
+                        {b.label}
+                      </span>
+                      <span className="ml-1.5 text-[11px] text-slate-500">
+                        {b.count}t · {wr !== null ? `${wr.toFixed(0)}%` : '—'}
+                      </span>
+                    </div>
+                    <span
+                      className={`font-semibold whitespace-nowrap ${
+                        b.netPnl > 0
+                          ? 'text-emerald-400'
+                          : b.netPnl < 0
+                            ? 'text-rose-400'
+                            : 'text-slate-400'
+                      }`}
+                    >
+                      {b.count > 0 ? formatCurrency(b.netPnl, true) : '—'}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* 3. Direction (LONG vs SHORT) */}
+            <div className="bg-[#0E1420] px-3.5 py-3 space-y-2">
+              <div className="text-[11px] font-medium text-slate-400">
+                Direction Split
+              </div>
+              {[postMortem.longSide, postMortem.shortSide].map((b) => {
+                const wr = b.count > 0 ? (b.wins / b.count) * 100 : null;
+                return (
+                  <div
+                    key={b.label}
+                    className="flex items-baseline justify-between gap-2 text-xs font-mono tabular-nums"
+                  >
+                    <div className="min-w-0 truncate">
+                      <span
+                        className={`font-semibold ${
+                          b.label === 'LONG'
+                            ? 'text-emerald-400'
+                            : 'text-rose-400'
+                        }`}
+                      >
+                        {b.label === 'LONG' ? '▲ LONG' : '▼ SHORT'}
+                      </span>
+                      <span className="ml-1.5 text-[11px] text-slate-500">
+                        {b.count}t · {wr !== null ? `${wr.toFixed(0)}%` : '—'}
+                      </span>
+                    </div>
+                    <span
+                      className={`font-semibold whitespace-nowrap ${
+                        b.netPnl > 0
+                          ? 'text-emerald-400'
+                          : b.netPnl < 0
+                            ? 'text-rose-400'
+                            : 'text-slate-400'
+                      }`}
+                    >
+                      {b.count > 0 ? formatCurrency(b.netPnl, true) : '—'}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* 4. Stops, Fee Drag & Learned Blocks */}
+            <div className="bg-[#0E1420] px-3.5 py-3 space-y-2">
+              <div className="text-[11px] font-medium text-slate-400">
+                Stops, Fees &amp; Learned Blocks
+              </div>
+              <div className="flex items-baseline justify-between gap-2 text-xs font-mono tabular-nums">
+                <span className="font-sans text-slate-200 font-medium">
+                  SL / Stop-Out
+                </span>
+                <span className="text-slate-300">
+                  {postMortem.stopLossCount} SL
+                  {postMortem.stopOutCount > 0
+                    ? ` · ${postMortem.stopOutCount} SO`
+                    : ''}
+                  <span className="text-slate-600"> · </span>
+                  <span className="text-amber-300/90">
+                    Fee {formatCurrency(postMortem.totalFeesAndSlip)}
+                  </span>
+                </span>
+              </div>
+              <div className="text-[11px] font-mono text-slate-400 truncate">
+                {lossLearning && postMortem.blockedBuckets.length > 0 ? (
+                  <>
+                    <span className="text-emerald-400/90">Blocked:</span>{' '}
+                    {postMortem.blockedBuckets.join(' · ')}
+                  </>
+                ) : lossLearning ? (
+                  <span className="text-slate-500">
+                    No weak patterns triggered yet
+                  </span>
+                ) : (
+                  <span className="text-slate-500">
+                    Turn Loss Learn On to block repeat leaks
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* Zone 3: Combined Backtest Trade History */}
       <section

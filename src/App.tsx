@@ -95,6 +95,7 @@ function createDefaultSession(
       defaults?.strategyParams ?? DEFAULT_STRATEGY_PARAMS,
       strategyId
     ),
+    lossLearning: true,
     startedAt: null,
     stoppedAt: null,
     isRunning: false,
@@ -132,6 +133,7 @@ function sanitizeSession(
         : DEFAULT_SLIPPAGE_RATE,
     strategyId,
     strategyParams,
+    lossLearning: raw?.lossLearning !== false,
     startedAt: typeof raw?.startedAt === 'number' ? raw.startedAt : null,
     stoppedAt: typeof raw?.stoppedAt === 'number' ? raw.stoppedAt : null,
     isRunning: Boolean(raw?.isRunning && typeof raw?.startedAt === 'number'),
@@ -1476,10 +1478,10 @@ export default function App() {
         {activePage === 'backtest' && (
           <BacktestPage
             portfolio={backtest.portfolio}
-            startDateMs={backtest.startDateMs}
-            onChangeStartDateMs={backtest.setStartDateMs}
-            endDateMs={backtest.endDateMs}
-            onChangeEndDateMs={backtest.setEndDateMs}
+            period={backtest.period}
+            onSelectPeriod={backtest.selectPeriod}
+            lossLearning={backtest.lossLearning}
+            onToggleLossLearning={backtest.toggleLossLearning}
             isRunning={backtest.isRunning}
             progress={backtest.progress}
             lastRunAtMs={backtest.lastRunAtMs}
@@ -1501,6 +1503,8 @@ export default function App() {
         {activePage === 'live' && (
           <LiveTestPage
             portfolio={liveTest.portfolio}
+            lossLearning={liveTest.lossLearning}
+            onToggleLossLearning={liveTest.toggleLossLearning}
             feedStatus={liveTest.feedStatus}
             isSyncing={liveTest.isSyncing}
             highlightBotId={highlightBotId}

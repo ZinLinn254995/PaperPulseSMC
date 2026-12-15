@@ -35,6 +35,7 @@ import {
 } from '../services/liveMarketFeed';
 
 const STORAGE_LIVE_BOTS_KEY = 'paperpulse_live_test_bots_v1';
+const STORAGE_LIVE_LOSS_LEARN_KEY = 'paperpulse_live_loss_learning_v1';
 const DEFAULT_BOT_CAPITAL = 100;
 const WARMUP_BARS = 220;
 const MAX_BOT_CANDLES = 5200;
@@ -189,8 +190,21 @@ function loadSavedBots(): LiveTestBot[] {
   }
 }
 
+function loadSavedLiveLossLearning(): boolean {
+  try {
+    const raw = localStorage.getItem(STORAGE_LIVE_LOSS_LEARN_KEY);
+    if (raw === 'false') return false;
+  } catch {
+    // ignore
+  }
+  return true;
+}
+
 export function useLiveTestPortfolio() {
   const [bots, setBots] = useState<LiveTestBot[]>(loadSavedBots);
+  const [lossLearning, setLossLearning] = useState<boolean>(
+    loadSavedLiveLossLearning
+  );
   const [feedStatus, setFeedStatus] = useState<FeedStatus>('live');
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [simEpoch, setSimEpoch] = useState<number>(0);
@@ -209,6 +223,14 @@ export function useLiveTestPortfolio() {
       // ignore storage errors
     }
   }, [bots]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_LIVE_LOSS_LEARN_KEY, String(lossLearning));
+    } catch {
+      // ignore
+    }
+  }, [lossLearning]);
 
   const allTargetsSignature = useMemo(() => {
     const map = new Map<string, number>();
@@ -497,6 +519,7 @@ export function useLiveTestPortfolio() {
         slippageRate: bot.slippageRate,
         strategyId: bot.strategyId,
         strategyParams: bot.strategyParams,
+        lossLearning,
         startedAt: bot.startedAt,
         stoppedAt: bot.stoppedAt,
         isRunning: bot.isRunning,
@@ -517,7 +540,7 @@ export function useLiveTestPortfolio() {
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bots, simEpoch]);
+  }, [bots, simEpoch, lossLearning]);
 
   // Intra-candle TP / SL / Breakeven / Limit Fill detection on live price ticks
   useEffect(() => {
@@ -591,6 +614,8 @@ export function useLiveTestPortfolio() {
     let totalLosses = 0;
     let activeBotsCount = 0;
     let pausedBotsCount = 0;
+    let totalSkippedSignals = 0;
+    let totalBrakeScaledTrades = 0;
 
     for (const bot of bots) {
       const key = makeMarketKey(bot.pair, bot.timeframe);
@@ -714,6 +739,12 @@ export function useLiveTestPortfolio() {
       totalWins += wins;
       totalLosses += losses;
 
+      const skippedSignals = sim?.lossLearningStats?.skippedSignals ?? 0;
+      const brakeScaledTrades = sim?.lossLearningStats?.brakeScaledTrades ?? 0;
+      const blockedBuckets = sim?.lossLearningStats?.blockedBuckets ?? [];
+      totalSkippedSignals += skippedSignals;
+      totalBrakeScaledTrades += brakeScaledTrades;
+
       runtimes.push({
         bot,
         isLoading: Boolean(market?.isLoading || (!sim && !market?.error)),
@@ -742,6 +773,9 @@ export function useLiveTestPortfolio() {
         tradeHistory: botTrades,
         latestSignal: sim?.latestSignal ?? null,
         evaluatedBars: sim?.evaluatedBars ?? 0,
+        skippedSignals,
+        brakeScaledTrades,
+        blockedBuckets,
       });
     }
 
@@ -815,6 +849,8 @@ export function useLiveTestPortfolio() {
       pausedBotsCount,
       openPositionsCount: allOpenPositions.length,
       pendingLimitsCount: allLimitOrders.length,
+      totalSkippedSignals,
+      totalBrakeScaledTrades,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bots, simByBotId, priceTickSeq]);
@@ -1011,9 +1047,15 @@ export function useLiveTestPortfolio() {
     setSyncSeq((n) => n + 1);
   }, []);
 
+  const toggleLossLearning = useCallback(() => {
+    setLossLearning((v) => !v);
+  }, []);
+
   return {
     bots,
     portfolio,
+    lossLearning,
+    toggleLossLearning,
     runningPairs,
     feedStatus,
     isSyncing,

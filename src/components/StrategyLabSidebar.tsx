@@ -9,7 +9,7 @@ import {
   Plus,
   Radio,
   RefreshCw,
-  SlidersHorizontal,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   AutoTradeConfig,
@@ -176,10 +176,11 @@ export const StrategyLabSidebar: React.FC<StrategyLabSidebarProps> = ({
     String(config.startingCapital)
   );
   const [showCosts, setShowCosts] = useState<boolean>(false);
-  const [autoTune, setAutoTune] = useState<boolean>(true);
   const [showDetails, setShowDetails] = useState<boolean>(false);
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const lossLearning = config.lossLearning !== false;
+  const displayedLossLearning = displayedConfig.lossLearning !== false;
   const [labState, setLabState] = useState<{
     marketKey: string;
     output: StrategyLabRunOutput;
@@ -288,7 +289,7 @@ export const StrategyLabSidebar: React.FC<StrategyLabSidebarProps> = ({
 
   // Strategy Lab live benchmark runner (all 5 strategies on the exact displayed candles)
   const executeLab = useCallback(
-    (nextAutoTune: boolean) => {
+    (nextLossLearning: boolean) => {
       if (!isMarketSynced || candles.length < 45) {
         setIsRunning(false);
         return;
@@ -308,7 +309,7 @@ export const StrategyLabSidebar: React.FC<StrategyLabSidebarProps> = ({
           testBars: effectiveRange,
           exactStartTime: null,
           livePrice: mark,
-          autoTune: nextAutoTune,
+          lossLearning: nextLossLearning,
         });
 
         if (runIdRef.current !== thisRunId) return;
@@ -341,7 +342,7 @@ export const StrategyLabSidebar: React.FC<StrategyLabSidebarProps> = ({
       return;
     }
     const timer = window.setTimeout(() => {
-      executeLab(autoTune);
+      executeLab(displayedLossLearning);
     }, 35);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -355,8 +356,8 @@ export const StrategyLabSidebar: React.FC<StrategyLabSidebarProps> = ({
     displayedConfig.leverage,
     displayedConfig.feeRate,
     displayedConfig.slippageRate,
+    displayedLossLearning,
     candleRange,
-    autoTune,
     candles.length,
     firstCandleTime,
     lastCandleTime,
@@ -423,22 +424,22 @@ export const StrategyLabSidebar: React.FC<StrategyLabSidebarProps> = ({
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            onClick={() => setAutoTune((v) => !v)}
-            title="Automatically finds the best TP & Stop settings for each strategy"
+            onClick={() => onUpdateConfig({ lossLearning: !lossLearning })}
+            title="Zero-lookahead Loss-Feedback Learning: skips losing context patterns and trims size on loss streaks"
             className={`h-7 px-2 flex items-center gap-1 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              autoTune
-                ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+              lossLearning
+                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
                 : 'bg-[#090D16] border-slate-800 text-slate-400 hover:text-slate-200'
             }`}
           >
-            <SlidersHorizontal className="w-3 h-3" />
-            <span>Auto-Tune{autoTune ? ' On' : ''}</span>
+            <ShieldCheck className="w-3 h-3" />
+            <span>Loss Learn{lossLearning ? ' On' : ' Off'}</span>
           </button>
 
           <button
             type="button"
             disabled={isRunning || !isMarketSynced}
-            onClick={() => executeLab(autoTune)}
+            onClick={() => executeLab(displayedLossLearning)}
             title={t.runLabLabel}
             aria-label={t.runLabLabel}
             className="h-7 w-7 flex items-center justify-center text-slate-300 bg-[#151D2B] hover:bg-slate-800 border border-slate-700 rounded-md transition-colors shrink-0 cursor-pointer disabled:opacity-50"
@@ -1032,12 +1033,24 @@ export const StrategyLabSidebar: React.FC<StrategyLabSidebarProps> = ({
                         ·
                       </span>
                       <span>PF {pfText}</span>
-                      {row.wasTuned && (
+                      {displayedLossLearning && (row.skippedSignals ?? 0) > 0 && (
                         <>
                           <span aria-hidden="true" className="text-slate-700">
                             ·
                           </span>
-                          <span className="text-sky-400">Tuned</span>
+                          <span className="text-emerald-400/90">
+                            Skipped {row.skippedSignals}
+                          </span>
+                        </>
+                      )}
+                      {displayedLossLearning && (row.brakeScaledTrades ?? 0) > 0 && (
+                        <>
+                          <span aria-hidden="true" className="text-slate-700">
+                            ·
+                          </span>
+                          <span className="text-amber-300/90">
+                            Braked {row.brakeScaledTrades}
+                          </span>
                         </>
                       )}
                     </div>

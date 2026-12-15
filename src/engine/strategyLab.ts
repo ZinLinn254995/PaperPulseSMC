@@ -188,6 +188,8 @@ function scoreCandidate(params: {
     oosTrades,
     robustness,
     compositeScore,
+    skippedSignals: sim.lossLearningStats?.skippedSignals ?? 0,
+    brakeScaledTrades: sim.lossLearningStats?.brakeScaledTrades ?? 0,
   };
 }
 
@@ -425,40 +427,24 @@ export function runParameterOptimizer(
 }
 
 /**
- * Curated compact grid (6 key variations) used when Auto-Tune is enabled
- * so all 5 strategies can be automatically tuned and compared in ~150-250ms.
- */
-const SMART_TUNE_PRESETS: StrategyParams[] = [
-  { rrTarget: 1.8, beTriggerR: 1.0, useTrailing: true, adxMin: 16, strictConfluence: false },
-  { rrTarget: 2.2, beTriggerR: 1.1, useTrailing: true, adxMin: 18, strictConfluence: false },
-  { rrTarget: 2.2, beTriggerR: 0, useTrailing: false, adxMin: 18, strictConfluence: false },
-  { rrTarget: 2.6, beTriggerR: 1.1, useTrailing: true, adxMin: 18, strictConfluence: false },
-  { rrTarget: 3.0, beTriggerR: 1.2, useTrailing: true, adxMin: 18, strictConfluence: false },
-  { rrTarget: 2.4, beTriggerR: 1.1, useTrailing: true, adxMin: 20, strictConfluence: true },
-];
-
-function sameStrategyParams(a: StrategyParams, b: StrategyParams): boolean {
-  return (
-    Math.abs(a.rrTarget - b.rrTarget) < 0.01 &&
-    Math.abs(a.beTriggerR - b.beTriggerR) < 0.01 &&
-    a.useTrailing === b.useTrailing &&
-    a.adxMin === b.adxMin &&
-    a.strictConfluence === b.strictConfluence
-  );
-}
-
-/**
- * Unified, beginner-friendly Strategy Lab runner:
- * Benchmarks all 5 strategies once. When `autoTune` is true, automatically tests
- * curated parameter presets per strategy and picks the highest anti-overfit score
- * so the user gets 5 clean, actionable results with zero jargon.
+ * Unified Strategy Lab runner:
+ * Benchmarks all 5 distinct strategies cleanly using their canonical parameters
+ * (no curve-fitting Auto-Tune over recent bars) with optional zero-lookahead
+ * Loss-Feedback Learning enabled.
  */
 export function runSmartStrategyLab(
-  input: StrategyLabRunInput & { autoTune: boolean }
+  input: StrategyLabRunInput & { lossLearning?: boolean }
 ): StrategyLabRunOutput {
   const t0 = performance.now();
-  const { candles, baseConfig, testBars, livePrice, autoTune } = input;
+  const { candles, baseConfig, testBars, livePrice } = input;
   const nowMs = input.nowMs ?? Date.now();
+  const effectiveConfig: AutoTradeConfig = {
+    ...baseConfig,
+    lossLearning:
+      input.lossLearning !== undefined
+        ? input.lossLearning
+        : baseConfig.lossLearning !== false,
+  };
 
   if (candles.length < 45) {
     return {
@@ -474,21 +460,16 @@ export function runSmartStrategyLab(
   const win = resolveLabWindow(candles, testBars, input.exactStartTime);
   const ctx = prepareStrategyContext({
     candles,
-    timeframe: baseConfig.timeframe,
-    feeRate: baseConfig.feeRate,
-    slippageRate: baseConfig.slippageRate,
+    timeframe: effectiveConfig.timeframe,
+    feeRate: effectiveConfig.feeRate,
+    slippageRate: effectiveConfig.slippageRate,
     startIndexHint: win.startIdx,
   });
 
   const rows: StrategyLabBenchmarkRow[] = STRATEGY_CATALOG.map((def) => {
-    const baseParams =
-      baseConfig.strategyId === def.id
-        ? baseConfig.strategyParams
-        : def.defaultParams;
-
-    const defaultScore = scoreCandidate({
+    const scored = scoreCandidate({
       candles,
-      baseConfig,
+      baseConfig: effectiveConfig,
       startIdx: win.startIdx,
       splitTime: win.splitTime,
       livePrice,
@@ -497,39 +478,10 @@ export function runSmartStrategyLab(
       id: `smart-${def.id}`,
       label: def.name,
       strategyId: def.id,
-      strategyParams: baseParams,
+      strategyParams: def.defaultParams,
     });
 
-    if (!autoTune) {
-      return { ...defaultScore, wasTuned: false };
-    }
-
-    let best = defaultScore;
-    let tuned = false;
-
-    for (const preset of SMART_TUNE_PRESETS) {
-      if (sameStrategyParams(preset, baseParams)) continue;
-      const candidate = scoreCandidate({
-        candles,
-        baseConfig,
-        startIdx: win.startIdx,
-        splitTime: win.splitTime,
-        livePrice,
-        nowMs,
-        ctx,
-        id: `smart-${def.id}`,
-        label: def.name,
-        strategyId: def.id,
-        strategyParams: preset,
-      });
-      // Only switch away from default if the tuned setup meaningfully improves score
-      if (candidate.compositeScore > best.compositeScore + 0.15) {
-        best = candidate;
-        tuned = !sameStrategyParams(candidate.params, def.defaultParams);
-      }
-    }
-
-    return { ...best, wasTuned: tuned };
+    return { ...scored, wasTuned: false };
   });
 
   rows.sort((a, b) => b.compositeScore - a.compositeScore);

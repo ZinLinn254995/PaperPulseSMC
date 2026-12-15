@@ -8,6 +8,7 @@ import {
   ClosedTrade,
   ClosedTradeReason,
   LimitOrder,
+  LossLearningStats,
   OpenPosition,
   PairId,
   SmcFairValueGap,
@@ -20,7 +21,10 @@ import {
   StrategyId,
   StrategyParams,
   Timeframe,
+  TradeMarketRegime,
   TradeSide,
+  TradeTrendAlign,
+  TradeVolRegime,
 } from '../types/trading';
 import {
   TIMEFRAME_MS,
@@ -2174,6 +2178,217 @@ function evaluateBarDecision(
   };
 }
 
+interface TradeEntryContext {
+  entryTrendAlign: TradeTrendAlign;
+  entryRegime: TradeMarketRegime;
+  entryVolRegime: TradeVolRegime;
+}
+
+interface LossMemoryRecord {
+  barIdx: number;
+  side: TradeSide;
+  trendAlign: TradeTrendAlign;
+  regime: TradeMarketRegime;
+  volRegime: TradeVolRegime;
+  rMultiple: number;
+  won: boolean;
+  isShadow?: boolean;
+}
+
+interface ShadowTrade {
+  side: TradeSide;
+  entryPrice: number;
+  stopLoss: number;
+  takeProfit: number;
+  openedBarIdx: number;
+  ctx: TradeEntryContext;
+}
+
+function resolveLossMemoryMaxBars(timeframe: Timeframe): number {
+  switch (timeframe) {
+    case '4h':
+      return 900; // ~150 days on 4h (enough to observe 3+ trades in a toxic bucket)
+    case '1h':
+      return 2000; // ~83 days on 1h
+    case '15m':
+      return 2880; // ~30 days on 15m
+    case '5m':
+      return 4032; // ~14 days on 5m
+    default:
+      return 4320; // ~3 days on 1m
+  }
+}
+
+const LOSS_MEMORY_BUCKET_WINDOW = 8;
+
+function classifyEntryContext(
+  tl: InternalSmcTimeline,
+  barIdx: number,
+  price: number,
+  side: TradeSide,
+  adxMin: number
+): TradeEntryContext {
+  const safeIdx = Math.max(0, Math.min(barIdx, tl.ema200.length - 1));
+  const ema200 = tl.ema200[safeIdx] || price;
+  const entryTrendAlign: TradeTrendAlign =
+    side === 'LONG'
+      ? price >= ema200
+        ? 'WITH_TREND'
+        : 'COUNTER_TREND'
+      : price <= ema200
+        ? 'WITH_TREND'
+        : 'COUNTER_TREND';
+
+  const adx = tl.adx14[safeIdx] ?? 0;
+  const entryRegime: TradeMarketRegime =
+    adx >= Math.max(18, adxMin) ? 'TRENDING' : 'CHOP';
+
+  const curAtr = tl.atr[safeIdx] ?? 0;
+  const avgAtr = Math.max(1e-8, tl.avgAtr50[safeIdx] ?? 1e-8);
+  const atrRatio = curAtr / avgAtr;
+  const entryVolRegime: TradeVolRegime =
+    atrRatio >= 1.35 ? 'HIGH' : atrRatio <= 0.72 ? 'LOW' : 'NORMAL';
+
+  return { entryTrendAlign, entryRegime, entryVolRegime };
+}
+
+function summarizeBucketR(records: LossMemoryRecord[]) {
+  const recent =
+    records.length > LOSS_MEMORY_BUCKET_WINDOW
+      ? records.slice(records.length - LOSS_MEMORY_BUCKET_WINDOW)
+      : records;
+  let wins = 0;
+  let netR = 0;
+  for (const r of recent) {
+    if (r.won) wins += 1;
+    netR += r.rMultiple;
+  }
+  const count = recent.length;
+  return {
+    count,
+    wins,
+    avgR: count > 0 ? netR / count : 0,
+    netR,
+  };
+}
+
+function evaluateLossMemoryBlock(
+  records: LossMemoryRecord[],
+  barIdx: number,
+  side: TradeSide,
+  ctx: TradeEntryContext,
+  maxBars: number
+): string | null {
+  if (records.length < 3) return null;
+  const active = records.filter((r) => barIdx - r.barIdx <= maxBars);
+  if (active.length < 3) return null;
+
+  // 1. Structurally toxic bucket: Counter-Trend (fighting EMA 200)
+  if (ctx.entryTrendAlign === 'COUNTER_TREND') {
+    const sideCtMatches = active.filter(
+      (r) => r.side === side && r.trendAlign === 'COUNTER_TREND'
+    );
+    const st = summarizeBucketR(sideCtMatches);
+    if (st.count >= 3 && st.avgR <= -0.35 && st.netR <= -1.2) {
+      return `${side} · Counter-Trend`;
+    }
+
+    const allCtMatches = active.filter((r) => r.trendAlign === 'COUNTER_TREND');
+    const allCt = summarizeBucketR(allCtMatches);
+    if (allCt.count >= 4 && allCt.avgR <= -0.35 && allCt.netR <= -1.6) {
+      return 'Counter-Trend';
+    }
+
+    const ctVolMatches = active.filter(
+      (r) =>
+        r.trendAlign === 'COUNTER_TREND' && r.volRegime === ctx.entryVolRegime
+    );
+    const cv = summarizeBucketR(ctVolMatches);
+    if (cv.count >= 3 && cv.avgR <= -0.35 && cv.netR <= -1.2) {
+      const volLabel =
+        ctx.entryVolRegime === 'HIGH'
+          ? 'High Vol'
+          : ctx.entryVolRegime === 'LOW'
+            ? 'Low Vol'
+            : 'Normal Vol';
+      return `Counter-Trend · ${volLabel}`;
+    }
+  }
+
+  // 2. Structurally toxic bucket: Chop / Sideways whipsaw (low ADX)
+  if (ctx.entryRegime === 'CHOP') {
+    const sideChopMatches = active.filter(
+      (r) => r.side === side && r.regime === 'CHOP'
+    );
+    const sr = summarizeBucketR(sideChopMatches);
+    if (sr.count >= 3 && sr.avgR <= -0.35 && sr.netR <= -1.2) {
+      return `${side} · Chop`;
+    }
+
+    const allChopMatches = active.filter((r) => r.regime === 'CHOP');
+    const ac = summarizeBucketR(allChopMatches);
+    if (ac.count >= 4 && ac.avgR <= -0.35 && ac.netR <= -1.6) {
+      return 'Chop Regime';
+    }
+  }
+
+  // 3. Core With-Trend / Direction buckets are the primary positive-EV edge:
+  //    NEVER block after 3–5 normal shakeout stop-losses (that locks out breakouts).
+  //    Only pause under severe sustained failure (8+ trades with deep negative expectancy).
+  const sideMatches = active.filter((r) => r.side === side);
+  const sm = summarizeBucketR(sideMatches);
+  if (sm.count >= 8 && sm.avgR <= -0.55 && sm.netR <= -4.4) {
+    return `${side} Bias`;
+  }
+
+  return null;
+}
+
+/**
+ * Expectancy-Gated Drawdown Brake (Zero Reverse-Martingale Penalty):
+ * Never shrinks size based purely on consecutive losses (which statistically cuts
+ * right into the next rebound winner!). Instead, only trims size defensively when
+ * BOTH equity is deeply underwater (>= 20% drawdown from peak) AND recent realized
+ * expectancy over the last 6+ real trades is proven negative (avgR <= -0.25).
+ */
+function resolveBrakeSizing(
+  baseSizePercent: number,
+  drawdownPct: number,
+  lossMemory: LossMemoryRecord[],
+  barIdx: number,
+  maxBars: number,
+  lossLearningEnabled: boolean
+): { sizePercent: number; scaledByBrake: boolean } {
+  if (!lossLearningEnabled || drawdownPct < 25) {
+    return { sizePercent: baseSizePercent, scaledByBrake: false };
+  }
+  const realRecent = lossMemory.filter(
+    (r) => !r.isShadow && barIdx - r.barIdx <= maxBars
+  );
+  const summary = summarizeBucketR(realRecent);
+  if (summary.count < 8 || summary.avgR > -0.35) {
+    return { sizePercent: baseSizePercent, scaledByBrake: false };
+  }
+  const mult = drawdownPct >= 38 ? 0.45 : 0.6;
+  return {
+    sizePercent: Math.max(5, Math.round(baseSizePercent * mult * 10) / 10),
+    scaledByBrake: true,
+  };
+}
+
+function computeClosedTradeR(pos: OpenPosition, netPnl: number): number {
+  const initSl = pos.initialStopLoss ?? pos.stopLoss;
+  let riskUsd =
+    initSl != null && pos.quantity > 0
+      ? Math.abs(pos.entryPrice - initSl) * pos.quantity +
+        pos.notional * (pos.feeRate * 2 + pos.slippageRate)
+      : pos.margin * 0.04;
+  if (!Number.isFinite(riskUsd) || riskUsd <= 1e-6) {
+    riskUsd = Math.max(0.5, pos.margin * 0.04);
+  }
+  return clamp(netPnl / riskUsd, -2.5, 4.5);
+}
+
 function closeSimPosition(
   pos: OpenPosition,
   marketExitPrice: number,
@@ -2203,6 +2418,10 @@ function closeSimPosition(
     pnl: stats.pnl,
     pnlPercent: stats.pnlPercent,
     closedReason: reason,
+    entryTrendAlign: pos.entryTrendAlign,
+    entryRegime: pos.entryRegime,
+    entryVolRegime: pos.entryVolRegime,
+    scaledByBrake: pos.scaledByBrake,
   };
 }
 
@@ -2220,6 +2439,8 @@ function createSimPosition(params: {
   slippageRate: number;
   takeProfit: number | null;
   stopLoss: number | null;
+  entryContext?: TradeEntryContext;
+  scaledByBrake?: boolean;
 }): OpenPosition {
   const entryPrice = params.isLimitFill
     ? params.marketEntryPrice
@@ -2280,6 +2501,10 @@ function createSimPosition(params: {
     initialStopLoss: params.stopLoss,
     breakevenActive: false,
     trailingActive: false,
+    entryTrendAlign: params.entryContext?.entryTrendAlign,
+    entryRegime: params.entryContext?.entryRegime,
+    entryVolRegime: params.entryContext?.entryVolRegime,
+    scaledByBrake: params.scaledByBrake ?? false,
   };
 }
 
@@ -2394,6 +2619,14 @@ export function simulateSmcMlAutoTrade(params: {
   const toTime = config.isRunning ? nowMs : (config.stoppedAt ?? nowMs);
   const strategyId = sanitizeStrategyId(config.strategyId);
   const strategyParams = sanitizeStrategyParams(config.strategyParams, strategyId);
+  const lossLearningEnabled = config.lossLearning !== false;
+
+  const emptyLossStats: LossLearningStats = {
+    enabled: lossLearningEnabled,
+    skippedSignals: 0,
+    brakeScaledTrades: 0,
+    blockedBuckets: [],
+  };
 
   const emptyResult: AutoTradeSimulationResult = {
     startingCapital: config.startingCapital,
@@ -2406,6 +2639,7 @@ export function simulateSmcMlAutoTrade(params: {
     evaluatedBars: 0,
     fromTime,
     toTime,
+    lossLearningStats: emptyLossStats,
   };
 
   const n = candles.length;
@@ -2520,6 +2754,7 @@ export function simulateSmcMlAutoTrade(params: {
   }
 
   let balance = Math.max(0, config.startingCapital);
+  let peakBalance = Math.max(1, balance);
   let openPosition: OpenPosition | null = null;
   let pendingLimit: LimitOrder | null = null;
   let pendingLimitBarIdx = -1;
@@ -2529,9 +2764,98 @@ export function simulateSmcMlAutoTrade(params: {
 
   let consecutiveLosses = 0;
   let cooldownUntilBar = -1;
+  const lossMemory: LossMemoryRecord[] = [];
+  const lossMemoryMaxBars = resolveLossMemoryMaxBars(config.timeframe);
+  const shadowTrades: ShadowTrade[] = [];
+  let skippedSignals = 0;
+  let brakeScaledTrades = 0;
+  const blockedBucketHits = new Map<string, number>();
 
   let lastDecision: BarDecision | null = null;
   let lastDecisionTime = candles[n - 1].time;
+
+  const pushMemoryRecord = (rec: LossMemoryRecord) => {
+    lossMemory.push(rec);
+    if (lossMemory.length > 120) {
+      lossMemory.shift();
+    }
+  };
+
+  const trackShadowSetup = (
+    barIdx: number,
+    side: TradeSide,
+    entryPrice: number,
+    stopLoss: number | null,
+    takeProfit: number | null,
+    ctx: TradeEntryContext
+  ) => {
+    if (stopLoss == null || takeProfit == null || entryPrice <= 0) return;
+    // Keep at most 1 active shadow tracker per direction+trend so skipped setups
+    // can causally prove when the regime recovers without double-counting bars.
+    const dup = shadowTrades.some(
+      (s) => s.side === side && s.ctx.entryTrendAlign === ctx.entryTrendAlign
+    );
+    if (dup) return;
+    if (shadowTrades.length >= 4) shadowTrades.shift();
+    shadowTrades.push({
+      side,
+      entryPrice,
+      stopLoss,
+      takeProfit,
+      openedBarIdx: barIdx,
+      ctx,
+    });
+  };
+
+  const advanceShadowTrades = (c: Candle, barIdx: number) => {
+    if (shadowTrades.length === 0) return;
+    for (let k = shadowTrades.length - 1; k >= 0; k--) {
+      const sh = shadowTrades[k];
+      if (barIdx <= sh.openedBarIdx) continue;
+      const isLong = sh.side === 'LONG';
+      const hitSl = isLong ? c.low <= sh.stopLoss : c.high >= sh.stopLoss;
+      const hitTp = isLong ? c.high >= sh.takeProfit : c.low <= sh.takeProfit;
+      const expired = barIdx - sh.openedBarIdx >= 48;
+
+      if (hitSl) {
+        pushMemoryRecord({
+          barIdx,
+          side: sh.side,
+          trendAlign: sh.ctx.entryTrendAlign,
+          regime: sh.ctx.entryRegime,
+          volRegime: sh.ctx.entryVolRegime,
+          rMultiple: -1.0,
+          won: false,
+          isShadow: true,
+        });
+        shadowTrades.splice(k, 1);
+      } else if (hitTp) {
+        const risk = Math.max(1e-8, Math.abs(sh.entryPrice - sh.stopLoss));
+        const reward = Math.abs(sh.takeProfit - sh.entryPrice);
+        const rr = clamp(reward / risk, 0.8, 3.5);
+        pushMemoryRecord({
+          barIdx,
+          side: sh.side,
+          trendAlign: sh.ctx.entryTrendAlign,
+          regime: sh.ctx.entryRegime,
+          volRegime: sh.ctx.entryVolRegime,
+          rMultiple: rr,
+          won: true,
+          isShadow: true,
+        });
+        shadowTrades.splice(k, 1);
+      } else if (expired) {
+        shadowTrades.splice(k, 1);
+      }
+    }
+  };
+
+  const getCurrentDrawdownPct = (): number => {
+    if (balance > peakBalance) peakBalance = balance;
+    return peakBalance > 0
+      ? Math.max(0, ((peakBalance - balance) / peakBalance) * 100)
+      : 0;
+  };
 
   const checkPositionExitOnCandle = (c: Candle, barIdx: number): boolean => {
     if (!openPosition) return false;
@@ -2571,8 +2895,9 @@ export function simulateSmcMlAutoTrade(params: {
       exitPrice = openPosition.takeProfit ?? c.close;
     }
 
+    const closingPos = openPosition;
     const closed = closeSimPosition(
-      openPosition,
+      closingPos,
       exitPrice,
       c.time,
       nextTradeNumber,
@@ -2580,8 +2905,27 @@ export function simulateSmcMlAutoTrade(params: {
     );
     nextTradeNumber += 1;
     balance = Math.max(0, balance + closed.pnl);
+    if (balance > peakBalance) peakBalance = balance;
     closedTradesAsc.push(closed);
     openPosition = null;
+
+    // Zero-lookahead causal feedback: only record AFTER trade closes
+    if (
+      closed.entryTrendAlign &&
+      closed.entryRegime &&
+      closed.entryVolRegime &&
+      reason !== 'BREAKEVEN'
+    ) {
+      pushMemoryRecord({
+        barIdx,
+        side: closed.side,
+        trendAlign: closed.entryTrendAlign,
+        regime: closed.entryRegime,
+        volRegime: closed.entryVolRegime,
+        rMultiple: computeClosedTradeR(closingPos, closed.pnl),
+        won: closed.pnl > 0,
+      });
+    }
 
     if (reason === 'BREAKEVEN' && closed.pnl >= -balance * 0.002) {
       cooldownUntilBar = Math.max(cooldownUntilBar, barIdx + 1);
@@ -2602,6 +2946,10 @@ export function simulateSmcMlAutoTrade(params: {
     const c = candles[i];
     evaluatedBars += 1;
 
+    if (lossLearningEnabled && shadowTrades.length > 0) {
+      advanceShadowTrades(c, i);
+    }
+
     if (openPosition && c.time >= openPosition.entryTime) {
       const closedNow = checkPositionExitOnCandle(c, i);
       if (!closedNow && openPosition) {
@@ -2621,11 +2969,54 @@ export function simulateSmcMlAutoTrade(params: {
         (pendingLimit.side === 'LONG' && tl.htfBiasAt[i] === -1) ||
         (pendingLimit.side === 'SHORT' && tl.htfBiasAt[i] === 1);
 
+      const limitCtx: TradeEntryContext =
+        pendingLimit.entryTrendAlign &&
+        pendingLimit.entryRegime &&
+        pendingLimit.entryVolRegime
+          ? {
+              entryTrendAlign: pendingLimit.entryTrendAlign,
+              entryRegime: pendingLimit.entryRegime,
+              entryVolRegime: pendingLimit.entryVolRegime,
+            }
+          : classifyEntryContext(
+              tl,
+              i,
+              pendingLimit.limitPrice,
+              pendingLimit.side,
+              strategyParams.adxMin
+            );
+
+      const limitBlockedBucket = lossLearningEnabled
+        ? evaluateLossMemoryBlock(
+            lossMemory,
+            i,
+            pendingLimit.side,
+            limitCtx,
+            lossMemoryMaxBars
+          )
+        : null;
+
       if (
         i - pendingLimitBarIdx > 8 ||
         i < cooldownUntilBar ||
-        htfFlippedAgainstLimit
+        htfFlippedAgainstLimit ||
+        limitBlockedBucket !== null
       ) {
+        if (limitBlockedBucket !== null) {
+          skippedSignals += 1;
+          blockedBucketHits.set(
+            limitBlockedBucket,
+            (blockedBucketHits.get(limitBlockedBucket) ?? 0) + 1
+          );
+          trackShadowSetup(
+            i,
+            pendingLimit.side,
+            pendingLimit.limitPrice,
+            pendingLimit.stopLoss ?? null,
+            pendingLimit.takeProfit ?? null,
+            limitCtx
+          );
+        }
         pendingLimit = null;
       } else {
         const triggered =
@@ -2633,6 +3024,16 @@ export function simulateSmcMlAutoTrade(params: {
             ? c.low <= pendingLimit.limitPrice
             : c.high >= pendingLimit.limitPrice;
         if (triggered && balance >= 1) {
+          const sizing = resolveBrakeSizing(
+            config.sizePercent,
+            getCurrentDrawdownPct(),
+            lossMemory,
+            i,
+            lossMemoryMaxBars,
+            lossLearningEnabled
+          );
+          if (sizing.scaledByBrake) brakeScaledTrades += 1;
+
           openPosition = createSimPosition({
             id: `auto-pos-${nextTradeNumber}-${c.time}`,
             pair: config.pair,
@@ -2641,12 +3042,14 @@ export function simulateSmcMlAutoTrade(params: {
             isLimitFill: true,
             entryTime: c.time,
             balance,
-            sizePercent: config.sizePercent,
+            sizePercent: sizing.sizePercent,
             leverage: config.leverage,
             feeRate: config.feeRate,
             slippageRate: config.slippageRate,
             takeProfit: pendingLimit.takeProfit ?? null,
             stopLoss: pendingLimit.stopLoss ?? null,
+            entryContext: limitCtx,
+            scaledByBrake: sizing.scaledByBrake,
           });
           pendingLimit = null;
           if (
@@ -2680,9 +3083,55 @@ export function simulateSmcMlAutoTrade(params: {
 
     const entryTimeNext = candles[i + 1]?.time ?? c.time + tfMs;
 
-    if (!openPosition && balance >= 1 && !inCooldown) {
-      if (dec.orderType === 'MARKET' && dec.side) {
+    if (!openPosition && balance >= 1 && !inCooldown && dec.side) {
+      const candidatePrice =
+        dec.orderType === 'LIMIT' ? dec.entryPrice : c.close;
+      const entryCtx = classifyEntryContext(
+        tl,
+        i,
+        candidatePrice,
+        dec.side,
+        strategyParams.adxMin
+      );
+      const blockedBucket = lossLearningEnabled
+        ? evaluateLossMemoryBlock(
+            lossMemory,
+            i,
+            dec.side,
+            entryCtx,
+            lossMemoryMaxBars
+          )
+        : null;
+
+      if (blockedBucket !== null) {
+        skippedSignals += 1;
+        blockedBucketHits.set(
+          blockedBucket,
+          (blockedBucketHits.get(blockedBucket) ?? 0) + 1
+        );
+        trackShadowSetup(
+          i,
+          dec.side,
+          candidatePrice,
+          dec.stopLoss,
+          dec.takeProfit,
+          entryCtx
+        );
+        if (pendingLimit && pendingLimit.side === dec.side) {
+          pendingLimit = null;
+        }
+      } else if (dec.orderType === 'MARKET') {
         pendingLimit = null;
+        const sizing = resolveBrakeSizing(
+          config.sizePercent,
+          getCurrentDrawdownPct(),
+          lossMemory,
+          i,
+          lossMemoryMaxBars,
+          lossLearningEnabled
+        );
+        if (sizing.scaledByBrake) brakeScaledTrades += 1;
+
         openPosition = createSimPosition({
           id: `auto-pos-${nextTradeNumber}-${entryTimeNext}`,
           pair: config.pair,
@@ -2691,14 +3140,16 @@ export function simulateSmcMlAutoTrade(params: {
           isLimitFill: false,
           entryTime: entryTimeNext,
           balance,
-          sizePercent: config.sizePercent,
+          sizePercent: sizing.sizePercent,
           leverage: config.leverage,
           feeRate: config.feeRate,
           slippageRate: config.slippageRate,
           takeProfit: dec.takeProfit,
           stopLoss: dec.stopLoss,
+          entryContext: entryCtx,
+          scaledByBrake: sizing.scaledByBrake,
         });
-      } else if (dec.orderType === 'LIMIT' && dec.side) {
+      } else if (dec.orderType === 'LIMIT') {
         const validLimit =
           dec.side === 'LONG'
             ? dec.entryPrice < c.close
@@ -2721,6 +3172,9 @@ export function simulateSmcMlAutoTrade(params: {
             feeRate: config.feeRate,
             slippageRate: config.slippageRate,
             createdAt: c.time,
+            entryTrendAlign: entryCtx.entryTrendAlign,
+            entryRegime: entryCtx.entryRegime,
+            entryVolRegime: entryCtx.entryVolRegime,
           };
           pendingLimitBarIdx = i;
         }
@@ -2766,6 +3220,32 @@ export function simulateSmcMlAutoTrade(params: {
           ? formingBar.low <= pendingLimit.limitPrice
           : formingBar.high >= pendingLimit.limitPrice;
       if (triggered) {
+        const limitCtx: TradeEntryContext =
+          pendingLimit.entryTrendAlign &&
+          pendingLimit.entryRegime &&
+          pendingLimit.entryVolRegime
+            ? {
+                entryTrendAlign: pendingLimit.entryTrendAlign,
+                entryRegime: pendingLimit.entryRegime,
+                entryVolRegime: pendingLimit.entryVolRegime,
+              }
+            : classifyEntryContext(
+                tl,
+                n - 1,
+                pendingLimit.limitPrice,
+                pendingLimit.side,
+                strategyParams.adxMin
+              );
+        const sizing = resolveBrakeSizing(
+          config.sizePercent,
+          getCurrentDrawdownPct(),
+          lossMemory,
+          n - 1,
+          lossMemoryMaxBars,
+          lossLearningEnabled
+        );
+        if (sizing.scaledByBrake) brakeScaledTrades += 1;
+
         openPosition = createSimPosition({
           id: `auto-pos-${nextTradeNumber}-${formingBar.time}`,
           pair: config.pair,
@@ -2774,12 +3254,14 @@ export function simulateSmcMlAutoTrade(params: {
           isLimitFill: true,
           entryTime: formingBar.time,
           balance,
-          sizePercent: config.sizePercent,
+          sizePercent: sizing.sizePercent,
           leverage: config.leverage,
           feeRate: config.feeRate,
           slippageRate: config.slippageRate,
           takeProfit: pendingLimit.takeProfit ?? null,
           stopLoss: pendingLimit.stopLoss ?? null,
+          entryContext: limitCtx,
+          scaledByBrake: sizing.scaledByBrake,
         });
         pendingLimit = null;
       }
@@ -2808,6 +3290,13 @@ export function simulateSmcMlAutoTrade(params: {
       lastDecisionTime = candles[initIdx].time;
 
       if (dec.orderType === 'MARKET' && dec.side) {
+        const entryCtx = classifyEntryContext(
+          tl,
+          initIdx,
+          formingBar.open,
+          dec.side,
+          strategyParams.adxMin
+        );
         openPosition = createSimPosition({
           id: `auto-pos-${nextTradeNumber}-${formingBar.time}`,
           pair: config.pair,
@@ -2822,6 +3311,8 @@ export function simulateSmcMlAutoTrade(params: {
           slippageRate: config.slippageRate,
           takeProfit: dec.takeProfit,
           stopLoss: dec.stopLoss,
+          entryContext: entryCtx,
+          scaledByBrake: false,
         });
       } else if (dec.orderType === 'LIMIT' && dec.side) {
         const validLimit =
@@ -2829,6 +3320,13 @@ export function simulateSmcMlAutoTrade(params: {
             ? dec.entryPrice < mark
             : dec.entryPrice > mark;
         if (validLimit) {
+          const entryCtx = classifyEntryContext(
+            tl,
+            initIdx,
+            dec.entryPrice,
+            dec.side,
+            strategyParams.adxMin
+          );
           pendingLimit = {
             id: `auto-lim-now-${formingBar.time}`,
             pair: config.pair,
@@ -2841,6 +3339,9 @@ export function simulateSmcMlAutoTrade(params: {
             feeRate: config.feeRate,
             slippageRate: config.slippageRate,
             createdAt: formingBar.time,
+            entryTrendAlign: entryCtx.entryTrendAlign,
+            entryRegime: entryCtx.entryRegime,
+            entryVolRegime: entryCtx.entryVolRegime,
           };
         }
       }
@@ -2888,6 +3389,10 @@ export function simulateSmcMlAutoTrade(params: {
       )
     : null;
 
+  const blockedBuckets = Array.from(blockedBucketHits.entries())
+    .sort((a, b) => b[1] - a[1])
+    .map(([label]) => label);
+
   return {
     startingCapital: config.startingCapital,
     balance,
@@ -2899,6 +3404,12 @@ export function simulateSmcMlAutoTrade(params: {
     evaluatedBars,
     fromTime,
     toTime,
+    lossLearningStats: {
+      enabled: lossLearningEnabled,
+      skippedSignals,
+      brakeScaledTrades,
+      blockedBuckets,
+    },
   };
 }
 

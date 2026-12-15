@@ -110,6 +110,17 @@ export interface StrategyChartOverlayData {
   markers: StrategyChartMarker[];
 }
 
+export type TradeTrendAlign = 'WITH_TREND' | 'COUNTER_TREND';
+export type TradeMarketRegime = 'TRENDING' | 'CHOP';
+export type TradeVolRegime = 'LOW' | 'NORMAL' | 'HIGH';
+
+export interface LossLearningStats {
+  enabled: boolean;
+  skippedSignals: number;
+  brakeScaledTrades: number;
+  blockedBuckets: string[];
+}
+
 export interface LimitOrder {
   id: string;
   pair: PairId;
@@ -122,6 +133,9 @@ export interface LimitOrder {
   feeRate: number;
   slippageRate: number;
   createdAt: number;
+  entryTrendAlign?: TradeTrendAlign;
+  entryRegime?: TradeMarketRegime;
+  entryVolRegime?: TradeVolRegime;
 }
 
 export interface OpenPosition {
@@ -143,6 +157,10 @@ export interface OpenPosition {
   initialStopLoss?: number | null;
   breakevenActive?: boolean;
   trailingActive?: boolean;
+  entryTrendAlign?: TradeTrendAlign;
+  entryRegime?: TradeMarketRegime;
+  entryVolRegime?: TradeVolRegime;
+  scaledByBrake?: boolean;
 }
 
 export type ClosedTradeReason =
@@ -175,6 +193,10 @@ export interface ClosedTrade {
   pnl: number; // net realized P&L after fees & slippage
   pnlPercent: number; // net ROE % on margin
   closedReason: ClosedTradeReason;
+  entryTrendAlign?: TradeTrendAlign;
+  entryRegime?: TradeMarketRegime;
+  entryVolRegime?: TradeVolRegime;
+  scaledByBrake?: boolean;
 }
 
 export type StrategyId =
@@ -213,6 +235,8 @@ export interface StrategyLabBenchmarkRow {
   robustness: LabRobustness;
   compositeScore: number;
   wasTuned?: boolean;
+  skippedSignals?: number;
+  brakeScaledTrades?: number;
 }
 
 export interface AutoTradeConfig {
@@ -225,6 +249,7 @@ export interface AutoTradeConfig {
   slippageRate: number;
   strategyId: StrategyId;
   strategyParams: StrategyParams;
+  lossLearning?: boolean;
   startedAt: number | null; // UTC ms when auto-trading began
   stoppedAt: number | null; // null while active; UTC ms when stopped
   isRunning: boolean;
@@ -270,6 +295,7 @@ export interface AutoTradeSimulationResult {
   evaluatedBars: number;
   fromTime: number;
   toTime: number;
+  lossLearningStats?: LossLearningStats;
 }
 
 export interface LiveTestBot {
@@ -338,6 +364,9 @@ export interface LiveTestBotRuntime {
   tradeHistory: LiveTestClosedTrade[];
   latestSignal: AutoTradeSignalSummary | null;
   evaluatedBars: number;
+  skippedSignals: number;
+  brakeScaledTrades: number;
+  blockedBuckets: string[];
 }
 
 export interface BacktestBot {
@@ -396,5 +425,13 @@ export interface BacktestBotRuntime {
   winRate: number;
   openPosition: OpenPosition | null;
   tradeHistory: BacktestClosedTrade[];
+  skippedSignals: number;
+  brakeScaledTrades: number;
+  blockedBuckets: string[];
 }
+
+export type BacktestPeriod =
+  | { kind: 'year'; year: number }
+  | { kind: 'days'; days: number };
+
 

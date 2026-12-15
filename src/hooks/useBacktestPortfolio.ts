@@ -6,6 +6,7 @@ import {
   BacktestBotRuntime,
   BacktestClosedTrade,
   BacktestOpenPositionItem,
+  BacktestPeriod,
   Candle,
   PairId,
   StrategyId,
@@ -28,12 +29,14 @@ import {
 import { fetchCandlesInRange } from '../services/liveMarketFeed';
 
 const STORAGE_BACKTEST_BOTS_KEY = 'paperpulse_backtest_bots_v1';
-const STORAGE_BACKTEST_START_KEY = 'paperpulse_backtest_start_date_v1';
-const STORAGE_BACKTEST_END_KEY = 'paperpulse_backtest_end_date_v1';
+const STORAGE_BACKTEST_PERIOD_KEY = 'paperpulse_backtest_period_v2';
+const STORAGE_BACKTEST_LOSS_LEARN_KEY = 'paperpulse_backtest_loss_learning_v1';
 const DEFAULT_BOT_CAPITAL = 100;
 const WARMUP_BARS = 220;
 const MAX_BACKTEST_CANDLES = 10_000;
+const MAX_CACHED_DATASETS = 64;
 const FETCH_CONCURRENCY = 3;
+const MIN_BACKTEST_YEAR = 2020;
 
 export interface AddBacktestBotInput {
   pair: PairId;
@@ -61,29 +64,47 @@ interface HistoricalDatasetState {
   candles: Candle[];
   markPrice: number;
   error: string | null;
-  fetchedForStartMs: number;
-  fetchedForEndMs: number | null;
+  periodKey: string;
+  startMs: number;
+  endMs: number | null;
   fetchedAtMs: number;
 }
 
-function isDatasetRangeMatch(
-  ds: HistoricalDatasetState | undefined,
-  targetStartMs: number,
-  targetEndMs: number | null
-): boolean {
-  if (!ds) return false;
-  if (Math.abs(ds.fetchedForStartMs - targetStartMs) >= 60_000) return false;
-  if (targetEndMs === null) {
-    return ds.fetchedForEndMs === null;
-  }
-  return (
-    ds.fetchedForEndMs !== null &&
-    Math.abs(ds.fetchedForEndMs - targetEndMs) < 60_000
-  );
+export function getPeriodKey(period: BacktestPeriod): string {
+  return period.kind === 'year' ? `year_${period.year}` : `days_${period.days}`;
 }
 
-function makeMarketKey(pair: PairId, timeframe: Timeframe): string {
-  return `${pair}__${timeframe}`;
+export function resolvePeriodRange(
+  period: BacktestPeriod,
+  nowMs = Date.now()
+): { startMs: number; endMs: number | null } {
+  const currentYear = new Date(nowMs).getFullYear();
+  if (period.kind === 'year') {
+    const safeYear = Math.min(
+      currentYear,
+      Math.max(MIN_BACKTEST_YEAR, Math.floor(period.year))
+    );
+    const startMs = Date.UTC(safeYear, 0, 1, 0, 0, 0, 0);
+    if (safeYear < currentYear) {
+      const endMs = Date.UTC(safeYear, 11, 31, 23, 59, 59, 999);
+      return { startMs, endMs };
+    }
+    // Current year runs from Jan 1 through Now
+    return { startMs, endMs: null };
+  }
+
+  const safeDays = Math.min(365, Math.max(1, Math.round(period.days)));
+  const d = new Date(nowMs - safeDays * 24 * 60 * 60 * 1000);
+  d.setMinutes(0, 0, 0);
+  return { startMs: d.getTime(), endMs: null };
+}
+
+function makeDatasetKey(
+  pair: PairId,
+  timeframe: Timeframe,
+  periodKey: string
+): string {
+  return `${pair}__${timeframe}__${periodKey}`;
 }
 
 function clampCapital(value: number | undefined): number {
@@ -121,49 +142,38 @@ function clampSlippageRate(value: number | undefined): number {
   return Math.min(0.05, Math.max(0, Math.round(value * 1_000_000) / 1_000_000));
 }
 
-function defaultStartDateMs(): number {
-  const d = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-  d.setMinutes(0, 0, 0);
-  return d.getTime();
+function defaultBacktestPeriod(): BacktestPeriod {
+  return { kind: 'days', days: 30 };
 }
 
-function loadSavedStartDateMs(): number {
+function loadSavedPeriod(): BacktestPeriod {
   try {
-    const raw = localStorage.getItem(STORAGE_BACKTEST_START_KEY);
-    if (!raw) return defaultStartDateMs();
-    const parsed = Number(raw);
-    const now = Date.now();
-    // Must be in the past and within the last 3 years
+    const raw = localStorage.getItem(STORAGE_BACKTEST_PERIOD_KEY);
+    if (!raw) return defaultBacktestPeriod();
+    const parsed = JSON.parse(raw) as Partial<BacktestPeriod>;
+    const currentYear = new Date().getFullYear();
     if (
-      Number.isFinite(parsed) &&
-      parsed < now - 60_000 &&
-      parsed > now - 3 * 365 * 24 * 60 * 60 * 1000
+      parsed.kind === 'year' &&
+      typeof parsed.year === 'number' &&
+      Number.isInteger(parsed.year) &&
+      parsed.year >= MIN_BACKTEST_YEAR &&
+      parsed.year <= currentYear
     ) {
-      return parsed;
+      return { kind: 'year', year: parsed.year };
+    }
+    if (
+      parsed.kind === 'days' &&
+      typeof parsed.days === 'number' &&
+      Number.isFinite(parsed.days) &&
+      parsed.days >= 1 &&
+      parsed.days <= 365
+    ) {
+      return { kind: 'days', days: Math.round(parsed.days) };
     }
   } catch {
     // ignore
   }
-  return defaultStartDateMs();
-}
-
-function loadSavedEndDateMs(startMs: number): number | null {
-  try {
-    const raw = localStorage.getItem(STORAGE_BACKTEST_END_KEY);
-    if (!raw || raw === 'now') return null;
-    const parsed = Number(raw);
-    const now = Date.now();
-    if (
-      Number.isFinite(parsed) &&
-      parsed > startMs + 60_000 &&
-      parsed <= now + 60_000
-    ) {
-      return Math.min(now, parsed);
-    }
-  } catch {
-    // ignore
-  }
-  return null;
+  return defaultBacktestPeriod();
 }
 
 function sanitizeBacktestBot(raw: Partial<BacktestBot>): BacktestBot | null {
@@ -224,14 +234,20 @@ function loadSavedBacktestBots(): BacktestBot[] {
   }
 }
 
+function loadSavedLossLearning(): boolean {
+  try {
+    const raw = localStorage.getItem(STORAGE_BACKTEST_LOSS_LEARN_KEY);
+    if (raw === 'false') return false;
+  } catch {
+    // ignore
+  }
+  return true;
+}
+
 export function useBacktestPortfolio() {
   const [bots, setBots] = useState<BacktestBot[]>(loadSavedBacktestBots);
-  const [startDateMs, setStartDateMsState] = useState<number>(
-    loadSavedStartDateMs
-  );
-  const [endDateMs, setEndDateMsState] = useState<number | null>(() =>
-    loadSavedEndDateMs(loadSavedStartDateMs())
-  );
+  const [period, setPeriodState] = useState<BacktestPeriod>(loadSavedPeriod);
+  const [lossLearning, setLossLearning] = useState<boolean>(loadSavedLossLearning);
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [progress, setProgress] = useState<{ done: number; total: number }>({
     done: 0,
@@ -245,10 +261,8 @@ export function useBacktestPortfolio() {
   const abortControllerRef = useRef<AbortController | null>(null);
   const botsRef = useRef<BacktestBot[]>(bots);
   botsRef.current = bots;
-  const startDateMsRef = useRef<number>(startDateMs);
-  startDateMsRef.current = startDateMs;
-  const endDateMsRef = useRef<number | null>(endDateMs);
-  endDateMsRef.current = endDateMs;
+  const periodRef = useRef<BacktestPeriod>(period);
+  periodRef.current = period;
 
   useEffect(() => {
     try {
@@ -260,22 +274,22 @@ export function useBacktestPortfolio() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_BACKTEST_START_KEY, String(startDateMs));
+      localStorage.setItem(STORAGE_BACKTEST_PERIOD_KEY, JSON.stringify(period));
     } catch {
       // ignore
     }
-  }, [startDateMs]);
+  }, [period]);
 
   useEffect(() => {
     try {
       localStorage.setItem(
-        STORAGE_BACKTEST_END_KEY,
-        endDateMs === null ? 'now' : String(endDateMs)
+        STORAGE_BACKTEST_LOSS_LEARN_KEY,
+        String(lossLearning)
       );
     } catch {
       // ignore
     }
-  }, [endDateMs]);
+  }, [lossLearning]);
 
   useEffect(() => {
     return () => {
@@ -283,47 +297,23 @@ export function useBacktestPortfolio() {
     };
   }, []);
 
-  const setStartDateMs = useCallback((nextMs: number) => {
-    if (!Number.isFinite(nextMs)) return;
-    const now = Date.now();
-    const minBound = now - 3 * 365 * 24 * 60 * 60 * 1000;
-    const upperBound = (endDateMsRef.current ?? now) - 60_000;
-    const clamped = Math.min(upperBound, Math.max(minBound, nextMs));
-    setStartDateMsState(clamped);
-  }, []);
-
-  const setEndDateMs = useCallback((nextMs: number | null) => {
-    if (nextMs === null) {
-      setEndDateMsState(null);
-      return;
+  const pruneDatasetCache = (keepPeriodKey: string) => {
+    if (datasetsRef.current.size <= MAX_CACHED_DATASETS) return;
+    for (const [k, v] of datasetsRef.current.entries()) {
+      if (datasetsRef.current.size <= MAX_CACHED_DATASETS) break;
+      if (v.periodKey !== keepPeriodKey) {
+        datasetsRef.current.delete(k);
+      }
     }
-    if (!Number.isFinite(nextMs)) return;
-    const now = Date.now();
-    const minBound = now - 3 * 365 * 24 * 60 * 60 * 1000 + 60_000;
-    const clampedEnd = Math.min(now, Math.max(minBound, nextMs));
-    setEndDateMsState(clampedEnd);
-    if (clampedEnd <= startDateMsRef.current + 60_000) {
-      const shiftedStart = Math.max(
-        now - 3 * 365 * 24 * 60 * 60 * 1000,
-        clampedEnd - 24 * 60 * 60 * 1000
-      );
-      setStartDateMsState(shiftedStart);
-    }
-  }, []);
+  };
 
   const runBacktest = useCallback(
-    async (
-      overrideStartMs?: number,
-      overrideEndMs?: number | null,
-      forceRefetch = false
-    ) => {
+    async (overridePeriod?: BacktestPeriod, forceRefetch = false) => {
       const currentBots = botsRef.current;
-      const effectiveStartMs =
-        typeof overrideStartMs === 'number' && Number.isFinite(overrideStartMs)
-          ? overrideStartMs
-          : startDateMsRef.current;
-      const effectiveEndMs =
-        overrideEndMs !== undefined ? overrideEndMs : endDateMsRef.current;
+      const effectivePeriod = overridePeriod ?? periodRef.current;
+      const periodKey = getPeriodKey(effectivePeriod);
+      const nowMs = Date.now();
+      const { startMs, endMs } = resolvePeriodRange(effectivePeriod, nowMs);
 
       if (currentBots.length === 0) {
         setIsRunning(false);
@@ -341,35 +331,27 @@ export function useBacktestPortfolio() {
         { pair: PairId; timeframe: Timeframe }
       >();
       for (const bot of currentBots) {
-        const key = makeMarketKey(bot.pair, bot.timeframe);
+        const key = makeDatasetKey(bot.pair, bot.timeframe, periodKey);
         if (!uniqueTargets.has(key)) {
           uniqueTargets.set(key, { pair: bot.pair, timeframe: bot.timeframe });
         }
       }
 
       const targets = Array.from(uniqueTargets.entries());
-      const nowMs = Date.now();
-      const fetchEndMs =
-        effectiveEndMs !== null ? Math.min(nowMs, effectiveEndMs) : nowMs;
+      const fetchEndMs = endMs !== null ? Math.min(nowMs, endMs) : nowMs;
 
-      // Determine which (pair, timeframe) datasets need fetching
+      // Determine which (pair, timeframe, period) datasets need fetching
       const toFetch: Array<[string, { pair: PairId; timeframe: Timeframe }]> = [];
       for (const [key, target] of targets) {
         const existing = datasetsRef.current.get(key);
-        const rangeMatches = isDatasetRangeMatch(
-          existing,
-          effectiveStartMs,
-          effectiveEndMs
-        );
         const isFreshEnough =
-          effectiveEndMs !== null ||
+          endMs !== null ||
           (existing ? nowMs - existing.fetchedAtMs < 5 * 60_000 : false);
         const isFreshMatch =
           !forceRefetch &&
           existing &&
           existing.status === 'ready' &&
           existing.candles.length >= 45 &&
-          rangeMatches &&
           isFreshEnough;
         if (!isFreshMatch) {
           toFetch.push([key, target]);
@@ -378,12 +360,15 @@ export function useBacktestPortfolio() {
             candles: existing?.candles ?? [],
             markPrice: existing?.markPrice ?? 0,
             error: null,
-            fetchedForStartMs: effectiveStartMs,
-            fetchedForEndMs: effectiveEndMs,
+            periodKey,
+            startMs,
+            endMs,
             fetchedAtMs: 0,
           });
         }
       }
+
+      pruneDatasetCache(periodKey);
 
       if (toFetch.length === 0) {
         setLastRunAtMs(Date.now());
@@ -404,7 +389,7 @@ export function useBacktestPortfolio() {
         await Promise.all(
           batch.map(async ([key, target]) => {
             const tfMs = TIMEFRAME_MS[target.timeframe];
-            const fetchStartMs = effectiveStartMs - WARMUP_BARS * tfMs;
+            const fetchStartMs = startMs - WARMUP_BARS * tfMs;
             const requestedBars =
               Math.ceil((fetchEndMs - fetchStartMs) / tfMs) + 25;
             const maxCandles = Math.min(
@@ -425,23 +410,47 @@ export function useBacktestPortfolio() {
                 return;
               }
               const boundedCandles =
-                effectiveEndMs !== null
+                endMs !== null
                   ? snapshot.candles.filter((c) => c.time <= fetchEndMs)
                   : snapshot.candles;
+
+              const inPeriodCandles = boundedCandles.filter(
+                (c) => c.time + tfMs > startMs
+              );
+
+              if (boundedCandles.length < 45 || inPeriodCandles.length === 0) {
+                datasetsRef.current.set(key, {
+                  status: 'error',
+                  candles: [],
+                  markPrice: 0,
+                  error:
+                    effectivePeriod.kind === 'year'
+                      ? `No data in ${effectivePeriod.year}`
+                      : 'Insufficient candle history',
+                  periodKey,
+                  startMs,
+                  endMs,
+                  fetchedAtMs: Date.now(),
+                });
+                return;
+              }
+
               const lastCandleClose =
                 boundedCandles[boundedCandles.length - 1]?.close ?? 0;
-              // For custom historical End Date, mark price must be the historical close at End Date (not today's live ticker)
+              // For completed past years, mark price must be the Dec 31 historical close (not today's live ticker)
               const resolvedMark =
-                effectiveEndMs === null && snapshot.lastPrice > 0
+                endMs === null && snapshot.lastPrice > 0
                   ? snapshot.lastPrice
                   : lastCandleClose;
+
               datasetsRef.current.set(key, {
                 status: 'ready',
                 candles: boundedCandles,
                 markPrice: resolvedMark,
                 error: null,
-                fetchedForStartMs: effectiveStartMs,
-                fetchedForEndMs: effectiveEndMs,
+                periodKey,
+                startMs,
+                endMs,
                 fetchedAtMs: Date.now(),
               });
             } catch (err) {
@@ -456,8 +465,9 @@ export function useBacktestPortfolio() {
                   err instanceof Error
                     ? err.message
                     : 'Failed to load historical candles',
-                fetchedForStartMs: effectiveStartMs,
-                fetchedForEndMs: effectiveEndMs,
+                periodKey,
+                startMs,
+                endMs,
                 fetchedAtMs: Date.now(),
               });
             } finally {
@@ -480,22 +490,30 @@ export function useBacktestPortfolio() {
     []
   );
 
+  const selectPeriod = useCallback(
+    (nextPeriod: BacktestPeriod) => {
+      periodRef.current = nextPeriod;
+      setPeriodState(nextPeriod);
+      void runBacktest(nextPeriod, false);
+    },
+    [runBacktest]
+  );
+
+  const activePeriodKey = getPeriodKey(period);
+
   // Deterministic simulations for every queued Backtest bot
   const simByBotId = useMemo(() => {
     const out = new Map<string, AutoTradeSimulationResult>();
-    const simEndMs = endDateMs ?? Date.now();
+    const nowMs = Date.now();
 
     for (const bot of bots) {
-      const key = makeMarketKey(bot.pair, bot.timeframe);
+      const key = makeDatasetKey(bot.pair, bot.timeframe, activePeriodKey);
       const ds = datasetsRef.current.get(key);
-      if (
-        !ds ||
-        ds.status !== 'ready' ||
-        ds.candles.length < 45 ||
-        !isDatasetRangeMatch(ds, startDateMs, endDateMs)
-      ) {
+      if (!ds || ds.status !== 'ready' || ds.candles.length < 45) {
         continue;
       }
+
+      const simEndMs = ds.endMs ?? nowMs;
 
       const config: AutoTradeConfig = {
         pair: bot.pair,
@@ -507,8 +525,9 @@ export function useBacktestPortfolio() {
         slippageRate: bot.slippageRate,
         strategyId: bot.strategyId,
         strategyParams: bot.strategyParams,
-        startedAt: startDateMs,
-        stoppedAt: endDateMs,
+        lossLearning,
+        startedAt: ds.startMs,
+        stoppedAt: ds.endMs,
         isRunning: true,
       };
 
@@ -530,7 +549,7 @@ export function useBacktestPortfolio() {
 
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bots, startDateMs, endDateMs, datasetEpoch]);
+  }, [bots, activePeriodKey, datasetEpoch, lossLearning]);
 
   // Per-Bot & Combined Overall Backtest Portfolio Metrics
   const portfolio = useMemo(() => {
@@ -551,13 +570,16 @@ export function useBacktestPortfolio() {
     let readyBotsCount = 0;
     let loadingBotsCount = 0;
     let needsRunCount = 0;
+    let totalSkippedSignals = 0;
+    let totalBrakeScaledTrades = 0;
+    const blockedBucketCounts = new Map<string, number>();
 
     for (const bot of bots) {
-      const key = makeMarketKey(bot.pair, bot.timeframe);
+      const key = makeDatasetKey(bot.pair, bot.timeframe, activePeriodKey);
       const ds = datasetsRef.current.get(key);
       const sim = simByBotId.get(bot.id);
 
-      const isCurrentDataset = isDatasetRangeMatch(ds, startDateMs, endDateMs);
+      const isCurrentDataset = Boolean(ds);
 
       const status: BacktestBotRuntime['status'] = !isCurrentDataset
         ? 'idle'
@@ -679,6 +701,18 @@ export function useBacktestPortfolio() {
       totalWins += wins;
       totalLosses += losses;
 
+      const skippedSignals = sim?.lossLearningStats?.skippedSignals ?? 0;
+      const brakeScaledTrades = sim?.lossLearningStats?.brakeScaledTrades ?? 0;
+      const blockedBuckets = sim?.lossLearningStats?.blockedBuckets ?? [];
+      totalSkippedSignals += skippedSignals;
+      totalBrakeScaledTrades += brakeScaledTrades;
+      for (const bLabel of blockedBuckets) {
+        blockedBucketCounts.set(
+          bLabel,
+          (blockedBucketCounts.get(bLabel) ?? 0) + 1
+        );
+      }
+
       runtimes.push({
         bot,
         status,
@@ -706,6 +740,9 @@ export function useBacktestPortfolio() {
         winRate: totalBotClosed > 0 ? (wins / totalBotClosed) * 100 : 0,
         openPosition,
         tradeHistory: botTrades,
+        skippedSignals,
+        brakeScaledTrades,
+        blockedBuckets,
       });
     }
 
@@ -753,6 +790,11 @@ export function useBacktestPortfolio() {
             : 0
           : totalGrossProfit / totalGrossLoss;
 
+    const topBlockedBuckets = Array.from(blockedBucketCounts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 4)
+      .map(([label]) => label);
+
     return {
       runtimes,
       allOpenPositions,
@@ -778,9 +820,12 @@ export function useBacktestPortfolio() {
       loadingBotsCount,
       needsRunCount,
       openPositionsCount: allOpenPositions.length,
+      totalSkippedSignals,
+      totalBrakeScaledTrades,
+      topBlockedBuckets,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bots, simByBotId, startDateMs, endDateMs, datasetEpoch]);
+  }, [bots, simByBotId, activePeriodKey, datasetEpoch]);
 
   const addBot = useCallback(
     (input: AddBacktestBotInput): { bot: BacktestBot; alreadyExists: boolean } => {
@@ -895,12 +940,16 @@ export function useBacktestPortfolio() {
     setProgress({ done: 0, total: 0 });
   }, []);
 
+  const toggleLossLearning = useCallback(() => {
+    setLossLearning((v) => !v);
+  }, []);
+
   return {
     bots,
-    startDateMs,
-    setStartDateMs,
-    endDateMs,
-    setEndDateMs,
+    period,
+    selectPeriod,
+    lossLearning,
+    toggleLossLearning,
     isRunning,
     progress,
     lastRunAtMs,
