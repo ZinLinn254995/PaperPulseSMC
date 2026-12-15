@@ -121,7 +121,7 @@ export const OfflineIndicator: React.FC = () => {
   return (
     <div
       role="status"
-      className="fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-lg border border-amber-500/40 bg-[#0E1420]/95 px-3 py-2 text-xs font-medium text-amber-300 shadow-xl backdrop-blur-sm"
+      className="fixed bottom-[72px] left-4 z-50 flex items-center gap-2 rounded-lg border border-amber-500/40 bg-[#0E1420]/95 px-3 py-2 text-xs font-medium text-amber-300 shadow-xl backdrop-blur-sm"
     >
       <WifiOff className="w-3.5 h-3.5 shrink-0" />
       <span>Offline — Live market feed paused until reconnected.</span>

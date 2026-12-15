@@ -1,15 +1,18 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowUpRight,
+  Check,
+  ChevronDown,
   Clock,
   FlaskConical,
   Pause,
   Play,
   Plus,
-  Radio,
   RefreshCw,
   RotateCcw,
   Trash2,
+  Wallet,
 } from 'lucide-react';
 import {
   ClosedTradeReason,
@@ -34,9 +37,17 @@ interface LiveTestPortfolioData {
   allClosedTrades: LiveTestClosedTrade[];
   totalStartingCapital: number;
   totalLiveEquity: number;
+  totalAllocatedMargin: number;
+  totalRealizedPnl: number;
   totalUnrealizedPnl: number;
   totalNetProfit: number;
   totalNetProfitPct: number;
+  totalGrossProfit: number;
+  totalGrossLoss: number;
+  overallProfitFactor: number | null;
+  overallMaxDrawdownPct: number;
+  overallMaxDrawdownUsd: number;
+  totalCosts: number;
   totalWins: number;
   totalLosses: number;
   totalClosedTrades: number;
@@ -52,6 +63,10 @@ interface LiveTestPageProps {
   feedStatus: FeedStatus;
   isSyncing: boolean;
   highlightBotId: string | null;
+  onUpdateBotSettings: (
+    botId: string,
+    patch: { startingCapital?: number; sizePercent?: number; leverage?: number }
+  ) => void;
   onToggleBot: (botId: string) => void;
   onPauseAll: () => void;
   onResumeAll: () => void;
@@ -63,6 +78,239 @@ interface LiveTestPageProps {
 }
 
 type TradeOutcomeFilter = 'ALL' | 'WIN' | 'LOSS';
+
+const SIZE_PERCENT_OPTIONS = [10, 20, 25, 30, 50, 75, 100];
+const LEVERAGE_OPTIONS = [1, 2, 3, 5, 10, 20];
+
+const BotCapitalInput: React.FC<{
+  value: number;
+  onCommit: (nextCapital: number) => void;
+}> = ({ value, onCommit }) => {
+  const [text, setText] = useState<string>(String(value));
+
+  useEffect(() => {
+    setText(String(value));
+  }, [value]);
+
+  const handleChange = (raw: string) => {
+    setText(raw);
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 10 && parsed <= 10_000_000) {
+      onCommit(parsed);
+    }
+  };
+
+  const handleBlur = () => {
+    const parsed = Number(text);
+    if (!Number.isFinite(parsed) || parsed < 10) {
+      setText(String(value));
+      return;
+    }
+    const clamped = Math.min(10_000_000, Math.round(parsed * 100) / 100);
+    setText(String(clamped));
+    onCommit(clamped);
+  };
+
+  return (
+    <div className="relative flex items-center w-[76px]">
+      <span className="pointer-events-none absolute left-1.5 text-[11px] font-mono text-slate-500">
+        $
+      </span>
+      <input
+        type="number"
+        min={10}
+        max={10000000}
+        step="any"
+        aria-label="Bot capital in USD"
+        title="Starting Capital ($)"
+        value={text}
+        onChange={(e) => handleChange(e.target.value)}
+        onBlur={handleBlur}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            (e.currentTarget as HTMLInputElement).blur();
+          }
+        }}
+        className="w-full h-7 pl-4 pr-1.5 text-[11px] font-mono font-semibold tabular-nums text-slate-100 bg-[#090D16] border border-slate-700/90 rounded-md focus:outline-none focus:border-sky-500/70"
+      />
+    </div>
+  );
+};
+
+interface BotOptionDropdownProps {
+  value: number;
+  options: number[];
+  suffix: string;
+  ariaLabel: string;
+  title: string;
+  accent?: 'sky' | 'amber';
+  onChange: (next: number) => void;
+}
+
+const BotOptionDropdown: React.FC<BotOptionDropdownProps> = ({
+  value,
+  options,
+  suffix,
+  ariaLabel,
+  title,
+  accent = 'sky',
+  onChange,
+}) => {
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    if (!open || !triggerRef.current || !menuRef.current) return;
+    const rect = triggerRef.current.getBoundingClientRect();
+    const menuEl = menuRef.current;
+    const menuHeight = menuEl.offsetHeight || options.length * 28 + 10;
+    const menuWidth = Math.max(rect.width + 18, 76);
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const openUpward = spaceBelow < menuHeight + 12 && rect.top > menuHeight + 12;
+    const top = openUpward
+      ? Math.max(8, rect.top - menuHeight - 6)
+      : Math.min(window.innerHeight - menuHeight - 8, rect.bottom + 6);
+    const left = Math.min(
+      Math.max(8, rect.left),
+      Math.max(8, window.innerWidth - menuWidth - 8)
+    );
+
+    menuEl.style.top = `${Math.round(top)}px`;
+    menuEl.style.left = `${Math.round(left)}px`;
+    menuEl.style.minWidth = `${Math.round(menuWidth)}px`;
+  }, [open, options.length]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node;
+      if (
+        triggerRef.current?.contains(target) ||
+        menuRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    const onViewportChange = () => setOpen(false);
+
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('touchstart', onPointerDown, { passive: true });
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('scroll', onViewportChange, true);
+    window.addEventListener('resize', onViewportChange);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('touchstart', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('scroll', onViewportChange, true);
+      window.removeEventListener('resize', onViewportChange);
+    };
+  }, [open]);
+
+  const isAmber = accent === 'amber';
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-label={ariaLabel}
+        title={title}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault();
+            const curIdx = options.indexOf(value);
+            const delta = e.key === 'ArrowDown' ? 1 : -1;
+            const nextVal =
+              options[(curIdx + delta + options.length) % options.length];
+            onChange(nextVal);
+          }
+        }}
+        className={`h-7 px-2 inline-flex items-center justify-between gap-1.5 text-[11px] font-mono font-semibold tabular-nums rounded-md border transition-colors whitespace-nowrap cursor-pointer focus:outline-none ${
+          isAmber
+            ? open
+              ? 'bg-[#161F31] border-amber-400/70 text-amber-300 shadow-[0_0_0_1px_rgba(251,191,36,0.2)]'
+              : 'bg-[#090D16] border-slate-700/90 hover:border-slate-600 hover:bg-[#111827] text-amber-300'
+            : open
+              ? 'bg-[#161F31] border-sky-500/70 text-slate-50 shadow-[0_0_0_1px_rgba(56,189,248,0.2)]'
+              : 'bg-[#090D16] border-slate-700/90 hover:border-slate-600 hover:bg-[#111827] text-slate-100'
+        }`}
+      >
+        <span>
+          {value}
+          {suffix}
+        </span>
+        <ChevronDown
+          className={`w-3 h-3 shrink-0 transition-transform duration-150 ${
+            open
+              ? isAmber
+                ? 'rotate-180 text-amber-300'
+                : 'rotate-180 text-sky-400'
+              : 'text-slate-500'
+          }`}
+        />
+      </button>
+
+      {open &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="listbox"
+            aria-label={ariaLabel}
+            onClick={(e) => e.stopPropagation()}
+            className="fixed z-50 p-1 bg-[#0F1523]/98 backdrop-blur-md border border-slate-700/90 rounded-lg shadow-[0_16px_40px_rgba(0,0,0,0.78)]"
+          >
+            {options.map((opt) => {
+              const isSelected = opt === value;
+              return (
+                <button
+                  key={opt}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  onClick={() => {
+                    onChange(opt);
+                    setOpen(false);
+                  }}
+                  className={`w-full h-7 px-2 rounded-md flex items-center justify-between gap-2.5 text-[11px] font-mono tabular-nums transition-colors cursor-pointer ${
+                    isSelected
+                      ? isAmber
+                        ? 'bg-amber-500/[0.14] text-amber-300 font-semibold'
+                        : 'bg-sky-500/[0.14] text-sky-300 font-semibold'
+                      : 'text-slate-200 hover:bg-[#161F32] hover:text-white'
+                  }`}
+                >
+                  <span>
+                    {opt}
+                    {suffix}
+                  </span>
+                  {isSelected && (
+                    <Check
+                      className={`w-3 h-3 shrink-0 ${
+                        isAmber ? 'text-amber-300' : 'text-sky-400'
+                      }`}
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>,
+          document.body
+        )}
+    </>
+  );
+};
 
 function formatElapsed(startedAt: number, endMs: number): string {
   const diffSec = Math.max(0, Math.floor((endMs - startedAt) / 1000));
@@ -83,6 +331,12 @@ function formatShortDateTime(ms: number): string {
   const d = new Date(ms);
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function formatProfitFactor(pf: number | null): string {
+  if (pf === null) return '—';
+  if (!Number.isFinite(pf)) return '∞';
+  return pf.toFixed(2);
 }
 
 function formatReasonLabel(reason: ClosedTradeReason): {
@@ -114,6 +368,7 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
   feedStatus,
   isSyncing,
   highlightBotId,
+  onUpdateBotSettings,
   onToggleBot,
   onPauseAll,
   onResumeAll,
@@ -127,14 +382,12 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
   const [outcomeFilter, setOutcomeFilter] = useState<TradeOutcomeFilter>('ALL');
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
 
-  // Keep running durations gently updated every 15s
   useEffect(() => {
     if (portfolio.activeBotsCount === 0) return;
     const id = window.setInterval(() => setNowTick(Date.now()), 15_000);
     return () => window.clearInterval(id);
   }, [portfolio.activeBotsCount]);
 
-  // Reset bot filter if the filtered bot was removed
   useEffect(() => {
     if (
       selectedBotFilter !== 'ALL' &&
@@ -175,28 +428,29 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
     });
   }, [portfolio.allClosedTrades, selectedBotFilter, outcomeFilter]);
 
-  // Empty State when no bots have been added yet
+  // Empty State
   if (portfolio.runtimes.length === 0) {
     return (
       <section
         aria-label="Live Test Portfolio Empty State"
-        className="bg-[#0E1420] border border-slate-800/80 rounded-xl px-6 py-16 text-center flex flex-col items-center justify-center max-w-2xl mx-auto mt-6"
+        className="bg-[#0E1420] border border-slate-800/80 rounded-xl px-6 py-14 text-center flex flex-col items-center justify-center max-w-2xl mx-auto mt-6"
       >
         <div className="w-12 h-12 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center mb-4">
-          <Radio className="w-6 h-6 text-emerald-400" />
+          <Wallet className="w-6 h-6 text-emerald-400" />
         </div>
         <h1 className="text-lg font-semibold text-slate-100">
-          No Live Test Bots Yet
+          Multi-Pair Live Forward Test
         </h1>
         <p className="mt-2 text-sm text-slate-400 max-w-md leading-relaxed">
-          Find winning strategies across multiple coin pairs in Strategy Lab,
-          then click <span className="text-slate-200 font-medium">+ Live Test</span>{' '}
-          to forward-test them together in real time.
+          Pick strategies across multiple coin pairs in Strategy Lab and click{' '}
+          <span className="text-slate-200 font-medium">+ Live Test</span> to run
+          each bot with its own Capital, Size, and Leverage in real time.
         </p>
+
         <button
           type="button"
           onClick={onGoToLab}
-          className="mt-6 h-9 px-4 inline-flex items-center gap-2 text-xs font-semibold text-slate-950 bg-emerald-400 hover:bg-emerald-300 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+          className="mt-5 h-9 px-4 inline-flex items-center gap-2 text-xs font-semibold text-slate-950 bg-emerald-400 hover:bg-emerald-300 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
         >
           <FlaskConical className="w-3.5 h-3.5" />
           <span>Browse Strategy Lab</span>
@@ -207,29 +461,78 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
 
   const totalBots = portfolio.runtimes.length;
   const hasRunningBots = portfolio.activeBotsCount > 0;
+  const usedMarginPct =
+    portfolio.totalLiveEquity > 0
+      ? Math.min(
+          100,
+          (portfolio.totalAllocatedMargin / portfolio.totalLiveEquity) * 100
+        )
+      : 0;
 
   return (
     <div className="space-y-4">
-      {/* Zone 1: Combined Portfolio Summary */}
+      {/* Zone 1: Overall Portfolio Summary */}
       <section
-        aria-label="Combined Live Portfolio Summary"
+        aria-label="Live Portfolio Summary"
         className="bg-[#0E1420] border border-slate-800/80 rounded-xl overflow-hidden"
       >
         {/* Top Action Strip */}
-        <div className="px-4 py-3 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <Radio
-              className={`w-4 h-4 shrink-0 ${
-                hasRunningBots ? 'text-emerald-400' : 'text-slate-500'
-              }`}
-            />
-            <h1 className="text-sm font-semibold text-slate-100 whitespace-nowrap">
-              Live Test Portfolio
-            </h1>
-            <span aria-hidden="true" className="text-slate-700 text-xs">
+        <div className="px-3.5 sm:px-4 py-3 border-b border-slate-800/80 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3">
+          <div className="flex items-center justify-between sm:justify-start gap-2.5 sm:gap-3 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <Wallet
+                className={`w-4 h-4 shrink-0 ${
+                  hasRunningBots ? 'text-emerald-400' : 'text-slate-500'
+                }`}
+              />
+              <h1 className="text-sm font-semibold text-slate-100 whitespace-nowrap">
+                Live Test Portfolio
+              </h1>
+              {/* Compact live status dot for mobile & portrait tablet (<1024px) */}
+              <span
+                title={
+                  !hasRunningBots
+                    ? 'All Paused'
+                    : feedStatus === 'live'
+                      ? 'Live Stream'
+                      : feedStatus === 'polling'
+                        ? 'Polling Feed'
+                        : 'Connecting'
+                }
+                className={`lg:hidden w-1.5 h-1.5 rounded-full shrink-0 ${
+                  !hasRunningBots
+                    ? 'bg-slate-500'
+                    : feedStatus === 'live'
+                      ? 'bg-emerald-400'
+                      : feedStatus === 'polling'
+                        ? 'bg-amber-400'
+                        : 'bg-slate-500'
+                }`}
+              />
+            </div>
+
+            <span
+              aria-hidden="true"
+              className="hidden sm:inline text-slate-700 text-xs shrink-0"
+            >
               ·
             </span>
-            <span className="flex items-center gap-1.5 text-xs text-slate-400 whitespace-nowrap">
+
+            <span className="text-xs font-mono tabular-nums text-slate-400 whitespace-nowrap shrink-0">
+              Capital{' '}
+              <span className="text-slate-100 font-semibold">
+                {formatCurrency(portfolio.totalStartingCapital)}
+              </span>
+            </span>
+
+            <span
+              aria-hidden="true"
+              className="hidden lg:inline text-slate-700 text-xs shrink-0"
+            >
+              ·
+            </span>
+
+            <span className="hidden lg:flex items-center gap-1.5 text-xs text-slate-400 whitespace-nowrap shrink-0">
               <span
                 aria-hidden="true"
                 className={`w-1.5 h-1.5 rounded-full ${
@@ -254,23 +557,23 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
             </span>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="grid grid-cols-[1fr_auto_1fr] sm:flex items-center gap-2 shrink-0">
             {hasRunningBots ? (
               <button
                 type="button"
                 onClick={onPauseAll}
-                className="h-8 px-3 inline-flex items-center gap-1.5 text-xs font-medium text-slate-200 bg-[#090D16] hover:bg-slate-800 border border-slate-700/90 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="h-8 px-2.5 lg:px-3 inline-flex items-center justify-center gap-1.5 text-xs font-medium text-slate-200 bg-[#090D16] hover:bg-slate-800 border border-slate-700/90 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Pause className="w-3.5 h-3.5 text-amber-300" />
+                <Pause className="w-3.5 h-3.5 text-amber-300 shrink-0" />
                 <span>Pause All</span>
               </button>
             ) : (
               <button
                 type="button"
                 onClick={onResumeAll}
-                className="h-8 px-3 inline-flex items-center gap-1.5 text-xs font-medium text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/40 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="h-8 px-2.5 lg:px-3 inline-flex items-center justify-center gap-1.5 text-xs font-medium text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/40 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Play className="w-3.5 h-3.5" />
+                <Play className="w-3.5 h-3.5 shrink-0" />
                 <span>Resume All</span>
               </button>
             )}
@@ -280,38 +583,72 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
               onClick={onSyncAll}
               disabled={isSyncing}
               title="Re-sync all pairs with latest Binance candles"
-              className="h-8 px-2.5 inline-flex items-center gap-1.5 text-xs font-medium text-slate-300 bg-[#090D16] hover:bg-slate-800 border border-slate-700/90 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              aria-label="Sync all live pairs"
+              className="h-8 w-8 lg:w-auto lg:px-2.5 inline-flex items-center justify-center gap-1.5 text-xs font-medium text-slate-300 bg-[#090D16] hover:bg-slate-800 border border-slate-700/90 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
               <RefreshCw
-                className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`}
+                className={`w-3.5 h-3.5 shrink-0 ${isSyncing ? 'animate-spin' : ''}`}
               />
-              <span className="hidden sm:inline">Sync</span>
+              <span className="hidden lg:inline">Sync</span>
             </button>
 
             <button
               type="button"
               onClick={onGoToLab}
-              className="h-8 px-3 inline-flex items-center gap-1.5 text-xs font-semibold text-slate-950 bg-emerald-400 hover:bg-emerald-300 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="h-8 px-2.5 md:px-3 inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-950 bg-emerald-400 hover:bg-emerald-300 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Add Strategy</span>
+              <Plus className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                Add<span className="hidden md:inline"> Strategy</span>
+              </span>
             </button>
           </div>
         </div>
 
-        {/* 4-Column Combined Portfolio KPIs */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-px bg-slate-800/70">
-          <div className="bg-[#0E1420] px-4 py-3.5 min-w-0">
-            <div className="text-xs font-medium text-slate-400">
+        {/* 6-Column Overall Portfolio KPIs */}
+        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-px bg-slate-800/70">
+          <div className="bg-[#0E1420] px-3.5 lg:px-4 py-3 lg:py-3.5 min-w-0">
+            <div className="text-[11px] lg:text-xs font-medium text-slate-400 truncate">
               Total Equity
             </div>
-            <div className="mt-1 font-mono text-lg sm:text-xl font-bold tracking-tight tabular-nums text-slate-50 whitespace-nowrap">
+            <div className="mt-1 font-mono text-base sm:text-lg font-bold tracking-tight tabular-nums text-slate-50 whitespace-nowrap">
               {formatCurrency(portfolio.totalLiveEquity)}
             </div>
-            <div className="mt-0.5 text-xs font-mono tabular-nums text-slate-500 truncate">
+            <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 truncate">
               Start {formatCurrency(portfolio.totalStartingCapital)}
-              {portfolio.openPositionsCount > 0 && (
-                <>
+              {portfolio.totalAllocatedMargin > 0
+                ? ` · Used ${formatCurrency(portfolio.totalAllocatedMargin)} (${usedMarginPct.toFixed(0)}%)`
+                : ''}
+            </div>
+          </div>
+
+          <div className="bg-[#0E1420] px-3.5 lg:px-4 py-3 lg:py-3.5 min-w-0">
+            <div className="text-[11px] lg:text-xs font-medium text-slate-400 truncate">
+              Net Profit / Loss
+            </div>
+            <div
+              className={`mt-1 font-mono text-base sm:text-lg font-bold tracking-tight tabular-nums whitespace-nowrap ${
+                portfolio.totalNetProfit > 0
+                  ? 'text-emerald-400'
+                  : portfolio.totalNetProfit < 0
+                    ? 'text-rose-400'
+                    : 'text-slate-100'
+              }`}
+            >
+              {formatCurrency(portfolio.totalNetProfit, true)}
+            </div>
+            <div
+              className={`mt-0.5 text-[11px] font-mono tabular-nums truncate ${
+                portfolio.totalNetProfit > 0
+                  ? 'text-emerald-400/80'
+                  : portfolio.totalNetProfit < 0
+                    ? 'text-rose-400/80'
+                    : 'text-slate-500'
+              }`}
+            >
+              {formatPercent(portfolio.totalNetProfitPct)} ROE
+              {portfolio.openPositionsCount > 0 ? (
+                <span className="text-slate-500">
                   {' '}
                   · Open{' '}
                   <span
@@ -323,95 +660,144 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
                   >
                     {formatCurrency(portfolio.totalUnrealizedPnl, true)}
                   </span>
-                </>
-              )}
+                </span>
+              ) : portfolio.totalClosedTrades > 0 ? (
+                <span className="text-slate-500">
+                  {' '}
+                  · Realized {formatCurrency(portfolio.totalRealizedPnl, true)}
+                </span>
+              ) : null}
             </div>
           </div>
 
-          <div className="bg-[#0E1420] px-4 py-3.5 min-w-0">
-            <div className="text-xs font-medium text-slate-400">
-              Combined Net Profit
-            </div>
-            <div
-              className={`mt-1 font-mono text-lg sm:text-xl font-bold tracking-tight tabular-nums whitespace-nowrap ${
-                portfolio.totalNetProfit > 0
-                  ? 'text-emerald-400'
-                  : portfolio.totalNetProfit < 0
-                    ? 'text-rose-400'
-                    : 'text-slate-100'
-              }`}
-            >
-              {formatCurrency(portfolio.totalNetProfit, true)}
-            </div>
-            <div
-              className={`mt-0.5 text-xs font-mono tabular-nums whitespace-nowrap ${
-                portfolio.totalNetProfit > 0
-                  ? 'text-emerald-400/80'
-                  : portfolio.totalNetProfit < 0
-                    ? 'text-rose-400/80'
-                    : 'text-slate-500'
-              }`}
-            >
-              {formatPercent(portfolio.totalNetProfitPct)} Total ROE
-            </div>
-          </div>
-
-          <div className="bg-[#0E1420] px-4 py-3.5 min-w-0">
-            <div className="text-xs font-medium text-slate-400">
-              Active Bots
-            </div>
-            <div className="mt-1 font-mono text-lg sm:text-xl font-bold tracking-tight tabular-nums text-slate-50 whitespace-nowrap">
-              {portfolio.activeBotsCount}
-              <span className="text-sm font-medium text-slate-500">
-                {' '}
-                / {totalBots}
-              </span>
-            </div>
-            <div className="mt-0.5 text-xs font-mono tabular-nums text-slate-500 whitespace-nowrap">
-              {portfolio.openPositionsCount} open
-              {portfolio.pendingLimitsCount > 0
-                ? ` · ${portfolio.pendingLimitsCount} limit`
-                : ' positions'}
-            </div>
-          </div>
-
-          <div className="bg-[#0E1420] px-4 py-3.5 min-w-0">
-            <div className="text-xs font-medium text-slate-400">
+          <div className="bg-[#0E1420] px-3.5 lg:px-4 py-3 lg:py-3.5 min-w-0">
+            <div className="text-[11px] lg:text-xs font-medium text-slate-400 truncate">
               Overall Win Rate
             </div>
-            <div className="mt-1 font-mono text-lg sm:text-xl font-bold tracking-tight tabular-nums text-slate-50 whitespace-nowrap">
+            <div className="mt-1 font-mono text-base sm:text-lg font-bold tracking-tight tabular-nums text-slate-50 whitespace-nowrap">
               {portfolio.totalClosedTrades > 0
                 ? `${portfolio.overallWinRate.toFixed(1)}%`
                 : '—'}
             </div>
-            <div className="mt-0.5 text-xs font-mono tabular-nums text-slate-500 whitespace-nowrap">
-              {portfolio.totalClosedTrades > 0
-                ? `${portfolio.totalWins}W / ${portfolio.totalLosses}L · ${portfolio.totalClosedTrades} trades`
-                : '0 closed trades yet'}
+            <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 truncate">
+              {portfolio.totalClosedTrades > 0 ? (
+                <>
+                  <span className="text-emerald-400/90">
+                    {portfolio.totalWins}W
+                  </span>{' '}
+                  /{' '}
+                  <span className="text-rose-400/90">
+                    {portfolio.totalLosses}L
+                  </span>{' '}
+                  · {portfolio.totalClosedTrades} trades
+                </>
+              ) : (
+                '0 closed trades yet'
+              )}
+            </div>
+          </div>
+
+          <div className="bg-[#0E1420] px-3.5 lg:px-4 py-3 lg:py-3.5 min-w-0">
+            <div className="text-[11px] lg:text-xs font-medium text-slate-400 truncate">
+              Max Drawdown
+            </div>
+            <div
+              className={`mt-1 font-mono text-base sm:text-lg font-bold tracking-tight tabular-nums whitespace-nowrap ${
+                portfolio.overallMaxDrawdownPct >= 10
+                  ? 'text-rose-400'
+                  : portfolio.overallMaxDrawdownPct > 0
+                    ? 'text-amber-300'
+                    : 'text-slate-200'
+              }`}
+            >
+              {portfolio.overallMaxDrawdownPct > 0
+                ? `-${portfolio.overallMaxDrawdownPct.toFixed(2)}%`
+                : '0.00%'}
+            </div>
+            <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 truncate">
+              {portfolio.overallMaxDrawdownUsd > 0
+                ? `-${formatCurrency(portfolio.overallMaxDrawdownUsd)} peak-to-trough`
+                : 'No drawdown yet'}
+            </div>
+          </div>
+
+          <div className="bg-[#0E1420] px-3.5 lg:px-4 py-3 lg:py-3.5 min-w-0">
+            <div className="text-[11px] lg:text-xs font-medium text-slate-400 truncate">
+              Profit Factor
+            </div>
+            <div
+              className={`mt-1 font-mono text-base sm:text-lg font-bold tracking-tight tabular-nums whitespace-nowrap ${
+                portfolio.overallProfitFactor !== null &&
+                portfolio.overallProfitFactor >= 1.5
+                  ? 'text-emerald-400'
+                  : portfolio.overallProfitFactor !== null &&
+                      portfolio.overallProfitFactor < 1
+                    ? 'text-rose-400'
+                    : 'text-slate-100'
+              }`}
+            >
+              {formatProfitFactor(portfolio.overallProfitFactor)}
+            </div>
+            <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 truncate">
+              {portfolio.totalClosedTrades > 0 ? (
+                <>
+                  <span className="text-emerald-400/85">
+                    +{formatCurrency(portfolio.totalGrossProfit)}
+                  </span>{' '}
+                  /{' '}
+                  <span className="text-rose-400/85">
+                    -{formatCurrency(portfolio.totalGrossLoss)}
+                  </span>
+                </>
+              ) : (
+                'Gross profit / loss'
+              )}
+            </div>
+          </div>
+
+          <div className="bg-[#0E1420] px-3.5 lg:px-4 py-3 lg:py-3.5 min-w-0">
+            <div className="text-[11px] lg:text-xs font-medium text-slate-400 truncate">
+              Active Bots &amp; Fees
+            </div>
+            <div className="mt-1 font-mono text-base sm:text-lg font-bold tracking-tight tabular-nums text-slate-50 whitespace-nowrap">
+              {portfolio.activeBotsCount}
+              <span className="text-xs sm:text-sm font-medium text-slate-500">
+                {' '}
+                / {totalBots}
+              </span>
+            </div>
+            <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 truncate">
+              {portfolio.openPositionsCount} open
+              {portfolio.pendingLimitsCount > 0
+                ? ` · ${portfolio.pendingLimitsCount} limit`
+                : ''}
+              {portfolio.totalCosts > 0
+                ? ` · Fee ${formatCurrency(portfolio.totalCosts)}`
+                : ' positions'}
             </div>
           </div>
         </div>
       </section>
 
-      {/* Zone 2: Active Live Test Bots Table */}
+      {/* Zone 2: Active Live Test Bots Listview Table */}
       <section
         aria-label="Live Test Bots"
         className="bg-[#0E1420] border border-slate-800/80 rounded-xl overflow-hidden"
       >
-        <div className="px-4 py-2.5 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <h2 className="text-sm font-semibold text-slate-100">
+        <div className="px-3.5 sm:px-4 py-2.5 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <h2 className="text-sm font-semibold text-slate-100 whitespace-nowrap">
               Live Bots ({totalBots})
             </h2>
-            <span className="hidden sm:inline text-xs text-slate-500">
-              Each bot trades its own capital live from start time · auto-syncs on reopen
+            <span className="hidden sm:inline text-xs text-slate-500 truncate">
+              Edit each bot&apos;s Capital, Size &amp; Leverage inline · click a row to filter history
             </span>
           </div>
           {selectedBotFilter !== 'ALL' && (
             <button
               type="button"
               onClick={() => setSelectedBotFilter('ALL')}
-              className="text-xs font-medium text-sky-400 hover:text-sky-300 transition-colors cursor-pointer"
+              className="text-xs font-medium text-sky-400 hover:text-sky-300 transition-colors whitespace-nowrap cursor-pointer"
             >
               Show all bots in history
             </button>
@@ -419,15 +805,16 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse min-w-[820px]">
+          <table className="w-full text-left border-collapse min-w-[1040px]">
             <thead>
               <tr className="border-b border-slate-800/70 bg-[#0B101B]/70 text-[11px] font-medium text-slate-400">
-                <th className="py-2.5 pl-4 pr-3">Pair & Strategy</th>
+                <th className="py-2.5 pl-4 pr-3">Pair &amp; Strategy</th>
                 <th className="py-2.5 px-3">Live Price</th>
+                <th className="py-2.5 px-3">Capital · Size · Lev</th>
                 <th className="py-2.5 px-3">Position / Signal</th>
-                <th className="py-2.5 px-3 text-right">Bot Equity</th>
-                <th className="py-2.5 px-3 text-right">Net P&L</th>
-                <th className="py-2.5 px-3 text-right">Trades</th>
+                <th className="py-2.5 px-3 text-right">Profit / Loss</th>
+                <th className="py-2.5 px-3 text-right">Win Rate</th>
+                <th className="py-2.5 px-3 text-right">Max Drawdown</th>
                 <th className="py-2.5 pl-3 pr-4 text-right">Actions</th>
               </tr>
             </thead>
@@ -443,6 +830,12 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
                   bot.isRunning ? nowTick : (bot.stoppedAt ?? nowTick)
                 );
                 const sig = rt.latestSignal?.signal ?? 'WAIT';
+                const sizeOptions = SIZE_PERCENT_OPTIONS.includes(bot.sizePercent)
+                  ? SIZE_PERCENT_OPTIONS
+                  : [...SIZE_PERCENT_OPTIONS, bot.sizePercent].sort((a, b) => a - b);
+                const levOptions = LEVERAGE_OPTIONS.includes(bot.leverage)
+                  ? LEVERAGE_OPTIONS
+                  : [...LEVERAGE_OPTIONS, bot.leverage].sort((a, b) => a - b);
 
                 return (
                   <tr
@@ -499,10 +892,7 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
                           {elapsed}
                         </span>
                         <span>·</span>
-                        <span>
-                          {formatCurrency(bot.startingCapital)} · {bot.leverage}x ·{' '}
-                          {bot.sizePercent}%
-                        </span>
+                        <span>Fee {(bot.feeRate * 100).toFixed(2)}%</span>
                       </div>
                     </td>
 
@@ -533,6 +923,55 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
                           Syncing...
                         </span>
                       )}
+                    </td>
+
+                    {/* Editable Capital ($), Size (%), Leverage (x) */}
+                    <td
+                      className="py-3 px-3 align-middle whitespace-nowrap"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <BotCapitalInput
+                          value={bot.startingCapital}
+                          onCommit={(startingCapital) =>
+                            onUpdateBotSettings(bot.id, { startingCapital })
+                          }
+                        />
+                        <BotOptionDropdown
+                          value={bot.sizePercent}
+                          options={sizeOptions}
+                          suffix="%"
+                          ariaLabel="Position size percentage"
+                          title="Position Size (%)"
+                          accent="sky"
+                          onChange={(sizePercent) =>
+                            onUpdateBotSettings(bot.id, { sizePercent })
+                          }
+                        />
+                        <BotOptionDropdown
+                          value={bot.leverage}
+                          options={levOptions}
+                          suffix="x"
+                          ariaLabel="Leverage multiplier"
+                          title="Leverage"
+                          accent="amber"
+                          onChange={(leverage) =>
+                            onUpdateBotSettings(bot.id, { leverage })
+                          }
+                        />
+                      </div>
+                      <div className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500">
+                        Eq{' '}
+                        <span className="text-slate-300">
+                          {formatCurrency(rt.liveEquity)}
+                        </span>
+                        {rt.allocatedMargin > 0 && (
+                          <span className="text-sky-400/90">
+                            {' '}
+                            · In use {formatCurrency(rt.allocatedMargin)}
+                          </span>
+                        )}
+                      </div>
                     </td>
 
                     {/* Open Position / Pending Limit / Signal */}
@@ -613,20 +1052,7 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
                       )}
                     </td>
 
-                    {/* Bot Equity */}
-                    <td className="py-3 px-3 align-middle text-right font-mono tabular-nums whitespace-nowrap">
-                      <div className="font-semibold text-slate-100">
-                        {formatCurrency(rt.liveEquity)}
-                      </div>
-                      <div className="text-[11px] text-slate-500">
-                        Max DD{' '}
-                        {rt.maxDrawdownPct > 0
-                          ? `-${rt.maxDrawdownPct.toFixed(1)}%`
-                          : '0.0%'}
-                      </div>
-                    </td>
-
-                    {/* Net P&L */}
+                    {/* Profit / Loss (Net + % + Gross W/L) */}
                     <td className="py-3 px-3 align-middle text-right font-mono tabular-nums whitespace-nowrap">
                       <div
                         className={`font-bold ${
@@ -637,29 +1063,75 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
                               : 'text-slate-300'
                         }`}
                       >
-                        {formatCurrency(rt.netProfit, true)}
+                        {formatCurrency(rt.netProfit, true)}{' '}
+                        <span className="text-[11px] font-normal opacity-80">
+                          ({formatPercent(rt.netProfitPct)})
+                        </span>
                       </div>
-                      <div
-                        className={`text-[11px] ${
-                          rt.netProfit > 0
-                            ? 'text-emerald-400/80'
-                            : rt.netProfit < 0
-                              ? 'text-rose-400/80'
-                              : 'text-slate-500'
-                        }`}
-                      >
-                        {formatPercent(rt.netProfitPct)}
+                      <div className="text-[11px] text-slate-500">
+                        {rt.tradeHistory.length > 0 ? (
+                          <>
+                            <span className="text-emerald-400/80">
+                              +{formatCurrency(rt.grossProfit)}
+                            </span>
+                            {' / '}
+                            <span className="text-rose-400/80">
+                              -{formatCurrency(rt.grossLoss)}
+                            </span>
+                          </>
+                        ) : (
+                          '0 closed'
+                        )}
                       </div>
                     </td>
 
-                    {/* Trades & Win Rate */}
+                    {/* Win Rate, W/L & Profit Factor */}
                     <td className="py-3 px-3 align-middle text-right font-mono tabular-nums whitespace-nowrap">
-                      <div className="text-slate-200 font-medium">
-                        {rt.tradeHistory.length}
+                      <div className="text-slate-100 font-semibold">
+                        {rt.tradeHistory.length > 0
+                          ? `${rt.winRate.toFixed(1)}%`
+                          : '—'}
+                        {rt.profitFactor !== null && (
+                          <span className="ml-1.5 text-[11px] font-normal text-slate-400">
+                            PF {formatProfitFactor(rt.profitFactor)}
+                          </span>
+                        )}
                       </div>
                       <div className="text-[11px] text-slate-500">
-                        {rt.tradeHistory.length > 0
-                          ? `${rt.winRate.toFixed(0)}% WR`
+                        {rt.tradeHistory.length > 0 ? (
+                          <>
+                            <span className="text-emerald-400/85">
+                              {rt.wins}W
+                            </span>
+                            {' / '}
+                            <span className="text-rose-400/85">
+                              {rt.losses}L
+                            </span>
+                          </>
+                        ) : (
+                          '0 trades'
+                        )}
+                      </div>
+                    </td>
+
+                    {/* Max Drawdown (% & USD) */}
+                    <td className="py-3 px-3 align-middle text-right font-mono tabular-nums whitespace-nowrap">
+                      <div
+                        className={`font-semibold ${
+                          rt.maxDrawdownPct >= 10
+                            ? 'text-rose-400'
+                            : rt.maxDrawdownPct > 0
+                              ? 'text-amber-300'
+                              : 'text-slate-400'
+                        }`}
+                      >
+                        {rt.maxDrawdownPct > 0
+                          ? `-${rt.maxDrawdownPct.toFixed(2)}%`
+                          : '0.00%'}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {rt.maxDrawdownUsd > 0
+                          ? `-${formatCurrency(rt.maxDrawdownUsd)}`
                           : '—'}
                       </div>
                     </td>
@@ -737,8 +1209,7 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
         aria-label="Combined Live Trade History"
         className="bg-[#0E1420] border border-slate-800/80 rounded-xl overflow-hidden"
       >
-        {/* Header + Outcome Filter */}
-        <div className="px-4 py-2.5 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="px-3.5 sm:px-4 py-2.5 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2 min-w-0">
             <h2 className="text-sm font-semibold text-slate-100 whitespace-nowrap">
               Combined Live Trade History
@@ -767,9 +1238,9 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
           </div>
         </div>
 
-        {/* Bot Filter Strip (when multiple bots exist) */}
+        {/* Bot Filter Strip */}
         {totalBots > 1 && (
-          <div className="px-4 py-2 bg-[#0B101B]/70 border-b border-slate-800/70 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          <div className="px-3.5 sm:px-4 py-2 bg-[#0B101B]/70 border-b border-slate-800/70 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
             <button
               type="button"
               onClick={() => setSelectedBotFilter('ALL')}
@@ -783,8 +1254,7 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
             </button>
             {portfolio.runtimes.map((rt) => {
               const sName =
-                STRATEGY_MAP[rt.bot.strategyId]?.shortName ??
-                rt.bot.strategyId;
+                STRATEGY_MAP[rt.bot.strategyId]?.shortName ?? rt.bot.strategyId;
               const active = selectedBotFilter === rt.bot.id;
               return (
                 <button
@@ -823,9 +1293,9 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
                 <div
                   key={`open-${item.bot.id}-${item.position.id}`}
                   onClick={() => onInspectBotOnChart(item.bot)}
-                  className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs font-mono tabular-nums hover:bg-slate-800/35 transition-colors cursor-pointer"
+                  className="px-3.5 sm:px-4 py-2.5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2 lg:gap-3 text-xs font-mono tabular-nums hover:bg-slate-800/35 transition-colors cursor-pointer"
                 >
-                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
                     <span className="text-[11px] font-sans font-semibold text-sky-400 uppercase tracking-wide">
                       Open
                     </span>
@@ -846,43 +1316,48 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
                       {item.position.side === 'LONG' ? '▲ LONG' : '▼ SHORT'}{' '}
                       {item.position.leverage}x
                     </span>
+                    <span className="text-slate-500">
+                      Margin {formatCurrency(item.position.margin)}
+                    </span>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-400">
-                    <span>
-                      Entry{' '}
-                      <span className="text-slate-200">
-                        {formatPrice(
-                          item.position.marketEntryPrice ??
-                            item.position.entryPrice,
-                          item.bot.pair
-                        )}
-                      </span>
-                    </span>
-                    <span>
-                      Mark{' '}
-                      <span className="text-slate-200">
-                        {formatPrice(item.livePrice, item.bot.pair)}
-                      </span>
-                    </span>
-                    {item.position.takeProfit != null && (
+                  <div className="flex flex-wrap items-center justify-between lg:justify-end gap-x-3.5 gap-y-1 text-[11px] text-slate-400">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                       <span>
-                        TP{' '}
-                        <span className="text-emerald-400/90">
-                          {formatPrice(item.position.takeProfit, item.bot.pair)}
+                        Entry{' '}
+                        <span className="text-slate-200">
+                          {formatPrice(
+                            item.position.marketEntryPrice ??
+                              item.position.entryPrice,
+                            item.bot.pair
+                          )}
                         </span>
                       </span>
-                    )}
-                    {item.position.stopLoss != null && (
                       <span>
-                        SL{' '}
-                        <span className="text-rose-400/90">
-                          {formatPrice(item.position.stopLoss, item.bot.pair)}
+                        Mark{' '}
+                        <span className="text-slate-200">
+                          {formatPrice(item.livePrice, item.bot.pair)}
                         </span>
                       </span>
-                    )}
+                      {item.position.takeProfit != null && (
+                        <span>
+                          TP{' '}
+                          <span className="text-emerald-400/90">
+                            {formatPrice(item.position.takeProfit, item.bot.pair)}
+                          </span>
+                        </span>
+                      )}
+                      {item.position.stopLoss != null && (
+                        <span>
+                          SL{' '}
+                          <span className="text-rose-400/90">
+                            {formatPrice(item.position.stopLoss, item.bot.pair)}
+                          </span>
+                        </span>
+                      )}
+                    </div>
                     <span
-                      className={`text-xs font-bold ${
+                      className={`text-xs font-bold whitespace-nowrap ${
                         inProfit ? 'text-emerald-400' : 'text-rose-400'
                       }`}
                     >
@@ -896,7 +1371,7 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
           </div>
         )}
 
-        {/* Pending Limit Orders across filtered bots */}
+        {/* Pending Limit Orders */}
         {filteredLimitOrders.length > 0 && (
           <div className="divide-y divide-slate-800/60 border-b border-slate-800/80 bg-[#0C1320]">
             {filteredLimitOrders.map((item) => {
@@ -907,9 +1382,9 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
                 <div
                   key={`lim-${item.bot.id}-${item.order.id}`}
                   onClick={() => onInspectBotOnChart(item.bot)}
-                  className="px-4 py-2 flex flex-wrap items-center justify-between gap-3 text-xs font-mono tabular-nums hover:bg-slate-800/35 transition-colors cursor-pointer"
+                  className="px-3.5 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums hover:bg-slate-800/35 transition-colors cursor-pointer"
                 >
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-[11px] font-sans font-semibold text-amber-300 uppercase tracking-wide">
                       Pending Limit
                     </span>
@@ -929,7 +1404,7 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
                       {item.order.side}
                     </span>
                   </div>
-                  <div className="flex items-center gap-4 text-[11px] text-slate-400">
+                  <div className="flex items-center gap-3.5 text-[11px] text-slate-400">
                     <span>
                       Limit @{' '}
                       <span className="text-amber-300">
@@ -946,24 +1421,31 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
           </div>
         )}
 
-        {/* Closed Trades Table */}
+        {/* Closed Trades Table (Responsive Zero-Scroll on Tablet & Mobile) */}
         {filteredClosedTrades.length === 0 ? (
           <div className="px-4 py-10 text-center text-xs text-slate-500">
             {portfolio.allClosedTrades.length === 0
-              ? 'No closed live trades yet. Your active bots are watching real-time Binance candles and will log trades automatically as setups trigger.'
+              ? 'No closed live trades yet. Your active bots are monitoring real-time Binance candles and sharing the live pool automatically.'
               : 'No closed trades match the current filter.'}
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse min-w-[760px]">
+            <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-800/70 bg-[#0B101B]/60 text-[11px] font-medium text-slate-400">
-                  <th className="py-2 pl-4 pr-3">Bot / Pair</th>
-                  <th className="py-2 px-3">Side</th>
-                  <th className="py-2 px-3">Entry → Exit</th>
-                  <th className="py-2 px-3">Closed</th>
-                  <th className="py-2 px-3">Exit Reason</th>
-                  <th className="py-2 pl-3 pr-4 text-right">Net P&L</th>
+                  <th className="py-2 pl-3.5 sm:pl-4 pr-2.5">Bot / Pair</th>
+                  <th className="py-2 px-2.5">Side</th>
+                  <th className="hidden lg:table-cell py-2 px-3 text-right">
+                    Margin
+                  </th>
+                  <th className="hidden sm:table-cell py-2 px-2.5">
+                    Entry → Exit
+                  </th>
+                  <th className="hidden lg:table-cell py-2 px-3">Closed</th>
+                  <th className="py-2 px-2.5">Exit Reason</th>
+                  <th className="py-2 pl-2.5 pr-3.5 sm:pr-4 text-right">
+                    Net P&amp;L
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/60 text-xs font-mono tabular-nums">
@@ -980,17 +1462,26 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
                       }}
                       className="hover:bg-slate-800/35 transition-colors cursor-pointer"
                     >
-                      <td className="py-2.5 pl-4 pr-3 whitespace-nowrap">
-                        <span className="font-bold text-slate-100">
-                          {tr.pair}
-                        </span>
-                        <span className="ml-1.5 text-[11px] text-slate-400">
-                          {tr.timeframe}
-                        </span>
-                        <span className="mx-1.5 text-slate-700">·</span>
-                        <span className="font-sans text-slate-300">{sName}</span>
+                      <td className="py-2.5 pl-3.5 sm:pl-4 pr-2.5 whitespace-nowrap">
+                        <div>
+                          <span className="font-bold text-slate-100">
+                            {tr.pair}
+                          </span>
+                          <span className="ml-1.5 text-[11px] text-slate-400">
+                            {tr.timeframe}
+                          </span>
+                          <span className="hidden xl:inline mx-1.5 text-slate-700">
+                            ·
+                          </span>
+                          <span className="hidden xl:inline font-sans text-slate-300">
+                            {sName}
+                          </span>
+                        </div>
+                        <div className="xl:hidden text-[11px] font-sans text-slate-400">
+                          {sName}
+                        </div>
                       </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap">
+                      <td className="py-2.5 px-2.5 whitespace-nowrap">
                         <span
                           className={`font-semibold ${
                             tr.side === 'LONG'
@@ -1000,11 +1491,17 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
                         >
                           {tr.side === 'LONG' ? '▲ LONG' : '▼ SHORT'}
                         </span>
-                        <span className="ml-1.5 text-[11px] text-slate-500">
+                        <span className="ml-1 text-[11px] text-slate-500">
                           {tr.leverage}x
                         </span>
+                        <div className="lg:hidden text-[10px] text-slate-500">
+                          {formatCurrency(tr.margin)}
+                        </div>
                       </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap text-slate-300">
+                      <td className="hidden lg:table-cell py-2.5 px-3 text-right whitespace-nowrap text-slate-300">
+                        {formatCurrency(tr.margin)}
+                      </td>
+                      <td className="hidden sm:table-cell py-2.5 px-2.5 whitespace-nowrap text-slate-300">
                         {formatPrice(
                           tr.marketEntryPrice ?? tr.entryPrice,
                           tr.pair
@@ -1015,16 +1512,19 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
                           tr.pair
                         )}
                       </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap text-[11px] text-slate-400">
+                      <td className="hidden lg:table-cell py-2.5 px-3 whitespace-nowrap text-[11px] text-slate-400">
                         {formatShortDateTime(tr.exitTime)}
                       </td>
-                      <td
-                        className={`py-2.5 px-3 whitespace-nowrap font-sans font-medium ${reason.colorClass}`}
-                      >
-                        {reason.label}
+                      <td className="py-2.5 px-2.5 whitespace-nowrap">
+                        <div className={`font-sans font-medium ${reason.colorClass}`}>
+                          {reason.label}
+                        </div>
+                        <div className="lg:hidden text-[10px] text-slate-500">
+                          {formatShortDateTime(tr.exitTime)}
+                        </div>
                       </td>
-                      <td className="py-2.5 pl-3 pr-4 text-right whitespace-nowrap">
-                        <span
+                      <td className="py-2.5 pl-2.5 pr-3.5 sm:pr-4 text-right whitespace-nowrap">
+                        <div
                           className={`font-bold ${
                             tr.pnl > 0
                               ? 'text-emerald-400'
@@ -1034,9 +1534,9 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
                           }`}
                         >
                           {formatCurrency(tr.pnl, true)}
-                        </span>
-                        <span
-                          className={`ml-1.5 text-[11px] ${
+                        </div>
+                        <div
+                          className={`text-[11px] ${
                             tr.pnl > 0
                               ? 'text-emerald-400/80'
                               : tr.pnl < 0
@@ -1044,8 +1544,8 @@ export const LiveTestPage: React.FC<LiveTestPageProps> = ({
                                 : 'text-slate-500'
                           }`}
                         >
-                          ({formatPercent(tr.pnlPercent)})
-                        </span>
+                          {formatPercent(tr.pnlPercent)}
+                        </div>
                       </td>
                     </tr>
                   );

@@ -56,7 +56,7 @@ const STORAGE_VIEW_KEY = 'paperpulse_view_v2';
 const DEFAULT_CAPITAL = 100;
 const DEFAULT_LEVERAGE = 1;
 const WARMUP_BARS = 220;
-const MAX_CANDLES_IN_MEMORY = 5500;
+const MAX_CANDLES_IN_MEMORY = 6500;
 
 function makeSessionKey(pair: PairId, timeframe: Timeframe): string {
   return `${pair}__${timeframe}`;
@@ -1073,58 +1073,11 @@ export default function App() {
     <div className="min-h-screen flex flex-col bg-[#080C14] text-slate-100">
       {/* Clean Unified Single-Row Sticky Top Bar */}
       <header className="sticky top-0 z-40 shrink-0 border-b border-slate-800/80 bg-[#0B101A]/95 backdrop-blur-sm">
-        <div className="max-w-[1680px] w-full mx-auto min-h-14 py-2 px-3 sm:px-5 flex flex-wrap lg:flex-nowrap items-center justify-between gap-x-3 gap-y-2">
-          {/* Left: Top-Level 2-Page Switch + Contextual Market Pair & Live Price */}
+        <div className="max-w-[1680px] w-full mx-auto h-14 px-3 sm:px-5 flex items-center justify-between gap-3">
+          {/* Left: Contextual Market Pair & Live Price (Strategy Lab) or Title (Live Test) */}
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-            <nav
-              aria-label="Primary Workspace"
-              className="flex items-center bg-[#080C14] border border-slate-800 rounded-lg p-0.5 shrink-0"
-            >
-              <button
-                type="button"
-                onClick={() => setActivePage('lab')}
-                className={`h-7 px-2.5 inline-flex items-center gap-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  activePage === 'lab'
-                    ? 'bg-slate-700/90 text-white'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <FlaskConical className="w-3.5 h-3.5 text-sky-400" />
-                <span>Strategy Lab</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setActivePage('live')}
-                className={`h-7 px-2.5 inline-flex items-center gap-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  activePage === 'live'
-                    ? 'bg-slate-700/90 text-white'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                {liveTest.portfolio.activeBotsCount > 0 ? (
-                  <span
-                    aria-hidden="true"
-                    className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"
-                  />
-                ) : (
-                  <Radio className="w-3.5 h-3.5 text-emerald-400" />
-                )}
-                <span>Live Test</span>
-                {liveTest.bots.length > 0 && (
-                  <span className="font-mono text-[11px] tabular-nums text-emerald-300">
-                    {liveTest.bots.length}
-                  </span>
-                )}
-              </button>
-            </nav>
-
-            {activePage === 'lab' && (
+            {activePage === 'lab' ? (
               <>
-                <span
-                  aria-hidden="true"
-                  className="hidden sm:inline-block h-4 w-px bg-slate-800 shrink-0"
-                />
-
                 <MarketPairPicker
                   activePair={activePair}
                   runningPairs={liveTest.runningPairs}
@@ -1133,11 +1086,11 @@ export default function App() {
 
                 <span
                   aria-hidden="true"
-                  className="hidden sm:inline-block h-4 w-px bg-slate-800 shrink-0"
+                  className="h-4 w-px bg-slate-800 shrink-0"
                 />
 
                 <div className="flex items-baseline gap-2 min-w-0">
-                  <span className="font-mono text-sm sm:text-base font-bold tracking-tight text-slate-50 tabular-nums whitespace-nowrap">
+                  <span className="font-mono text-sm sm:text-base lg:text-lg font-bold tracking-tight text-slate-50 tabular-nums whitespace-nowrap">
                     {displayedPrice > 0
                       ? formatPrice(displayedPrice, displayedMarket.pair)
                       : '—'}
@@ -1154,7 +1107,7 @@ export default function App() {
                       {formatPercent(displayedMarket.priceChange24h)}
                     </span>
                   )}
-                  <span className="hidden 2xl:flex items-center gap-1.5 text-[11px] font-medium text-slate-500 whitespace-nowrap">
+                  <span className="hidden xl:flex items-center gap-1.5 text-[11px] font-medium text-slate-500 whitespace-nowrap">
                     <span
                       aria-hidden="true"
                       className={`w-1.5 h-1.5 rounded-full ${
@@ -1177,35 +1130,30 @@ export default function App() {
                   </span>
                 </div>
               </>
+            ) : (
+              <div className="flex items-center gap-2 min-w-0">
+                <Radio
+                  className={`w-4 h-4 shrink-0 ${
+                    liveTest.portfolio.activeBotsCount > 0
+                      ? 'text-emerald-400'
+                      : 'text-slate-400'
+                  }`}
+                />
+                <span className="text-sm sm:text-base font-semibold tracking-tight text-slate-100 whitespace-nowrap">
+                  Live Test
+                </span>
+                {liveTest.bots.length > 0 && (
+                  <span className="text-xs font-mono tabular-nums text-slate-400 whitespace-nowrap">
+                    · {liveTest.portfolio.activeBotsCount}/{liveTest.bots.length}{' '}
+                    running
+                  </span>
+                )}
+              </div>
             )}
           </div>
 
-          {/* Center: Unified Timeframe Switcher (Strategy Lab only) */}
-          {activePage === 'lab' && (
-            <div
-              role="group"
-              aria-label="Timeframe"
-              className="order-3 lg:order-2 flex items-center bg-[#080C14] border border-slate-800 rounded-lg p-0.5 max-w-full overflow-x-auto no-scrollbar shrink-0"
-            >
-              {TIMEFRAMES.map((tf) => (
-                <button
-                  key={tf.id}
-                  type="button"
-                  onClick={() => handleSelectTimeframe(tf.id)}
-                  className={`flex items-center gap-1 px-2 lg:px-2.5 py-1 text-[11px] lg:text-xs font-mono font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    activeTimeframe === tf.id
-                      ? 'bg-slate-700/90 text-white'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <span>{tf.label}</span>
-                </button>
-              ))}
-            </div>
-          )}
-
-          {/* Right: Contextual Equity Readout */}
-          <div className="order-2 lg:order-3 flex items-center gap-2.5 text-xs font-mono tabular-nums whitespace-nowrap shrink-0">
+          {/* Right: Contextual Equity Readout + PWA Install */}
+          <div className="flex items-center gap-2.5 text-xs font-mono tabular-nums whitespace-nowrap shrink-0">
             {activePage === 'lab' ? (
               <>
                 <button
@@ -1214,7 +1162,7 @@ export default function App() {
                   title="Jump to Trade History"
                   className="flex items-center gap-1.5 text-slate-300 hover:text-white transition-colors cursor-pointer"
                 >
-                  <span className="hidden xl:inline font-sans text-[11px] text-slate-500">
+                  <span className="hidden lg:inline font-sans text-[11px] text-slate-500">
                     Equity
                   </span>
                   <span className="font-semibold text-slate-100">
@@ -1288,7 +1236,7 @@ export default function App() {
       </header>
 
       {/* Main Workspace: Strategy Lab (kept mounted for instant tab switching) & Live Test Page */}
-      <main className="flex-1 max-w-[1680px] w-full mx-auto px-3 sm:px-5 py-4 pb-10">
+      <main className="flex-1 max-w-[1680px] w-full mx-auto px-3 sm:px-5 py-4 pb-24">
         {/* Page 1: Strategy Lab */}
         <div className={activePage === 'lab' ? 'space-y-4' : 'hidden'}>
           {/* Primary Above-the-Fold Split: Live Chart (Left) + Unified Strategy Lab & Settings (Right) */}
@@ -1349,6 +1297,8 @@ export default function App() {
               openPosition={simulation.openPosition}
               tradeHistory={simulation.tradeHistory}
               lastClosedFlash={lastClosedFlash}
+              activeTimeframe={activeTimeframe}
+              onSelectTimeframe={handleSelectTimeframe}
               candleRange={candleRange}
               onChangeCandleRange={setCandleRange}
               onUpdateConfig={handleUpdateConfig}
@@ -1383,6 +1333,7 @@ export default function App() {
             feedStatus={liveTest.feedStatus}
             isSyncing={liveTest.isSyncing}
             highlightBotId={highlightBotId}
+            onUpdateBotSettings={liveTest.updateBotSettings}
             onToggleBot={liveTest.toggleBotRunning}
             onPauseAll={liveTest.pauseAllBots}
             onResumeAll={liveTest.resumeAllBots}
@@ -1397,6 +1348,99 @@ export default function App() {
           />
         )}
       </main>
+
+      {/* Fixed Bottom Navigation Bar */}
+      <nav
+        aria-label="Primary Workspace"
+        className="fixed bottom-0 inset-x-0 z-40 border-t border-slate-800/80 bg-[#0B101A]/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)]"
+      >
+        <div className="max-w-md mx-auto grid grid-cols-2 h-14 px-2">
+          <button
+            type="button"
+            onClick={() => {
+              setActivePage('lab');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            aria-current={activePage === 'lab' ? 'page' : undefined}
+            className={`relative flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
+              activePage === 'lab'
+                ? 'text-slate-50'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <span
+              aria-hidden="true"
+              className={`absolute top-0 h-0.5 w-12 rounded-full transition-opacity ${
+                activePage === 'lab'
+                  ? 'bg-sky-400 opacity-100'
+                  : 'opacity-0'
+              }`}
+            />
+            <FlaskConical
+              className={`w-4 h-4 ${
+                activePage === 'lab' ? 'text-sky-400' : 'text-slate-500'
+              }`}
+            />
+            <span className="text-[11px] font-medium whitespace-nowrap">
+              Strategy Lab
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActivePage('live');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            aria-current={activePage === 'live' ? 'page' : undefined}
+            className={`relative flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
+              activePage === 'live'
+                ? 'text-slate-50'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <span
+              aria-hidden="true"
+              className={`absolute top-0 h-0.5 w-12 rounded-full transition-opacity ${
+                activePage === 'live'
+                  ? 'bg-emerald-400 opacity-100'
+                  : 'opacity-0'
+              }`}
+            />
+            <span className="relative inline-flex items-center justify-center">
+              <Radio
+                className={`w-4 h-4 ${
+                  activePage === 'live'
+                    ? 'text-emerald-400'
+                    : liveTest.portfolio.activeBotsCount > 0
+                      ? 'text-emerald-400/80'
+                      : 'text-slate-500'
+                }`}
+              />
+              {liveTest.portfolio.activeBotsCount > 0 && (
+                <span
+                  aria-hidden="true"
+                  className="absolute -top-0.5 -right-1.5 w-1.5 h-1.5 rounded-full bg-emerald-400"
+                />
+              )}
+            </span>
+            <span className="flex items-center gap-1 text-[11px] font-medium whitespace-nowrap">
+              <span>Live Test</span>
+              {liveTest.bots.length > 0 && (
+                <span
+                  className={`font-mono text-[10px] tabular-nums ${
+                    activePage === 'live'
+                      ? 'text-emerald-300'
+                      : 'text-slate-400'
+                  }`}
+                >
+                  ({liveTest.bots.length})
+                </span>
+              )}
+            </span>
+          </button>
+        </div>
+      </nav>
 
       <OfflineIndicator />
     </div>

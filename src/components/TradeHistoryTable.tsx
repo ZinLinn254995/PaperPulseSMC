@@ -10,7 +10,6 @@ import {
 } from '../types/trading';
 import {
   calculateUnrealizedPnl,
-  formatCurrency,
   formatPercent,
   formatPrice,
 } from '../engine/marketEngine';
@@ -108,9 +107,12 @@ export const TradeHistoryTable: React.FC<TradeHistoryTableProps> = ({
     return trades;
   }, [trades, filter]);
 
-  const bestTradePnl = useMemo(() => {
+  const bestTradePct = useMemo(() => {
     if (trades.length === 0) return null;
-    return trades.reduce((best, tr) => (tr.pnl > best ? tr.pnl : best), -Infinity);
+    return trades.reduce(
+      (best, tr) => (tr.pnlPercent > best ? tr.pnlPercent : best),
+      -Infinity
+    );
   }, [trades]);
 
   const liveOpenStats = openPosition
@@ -154,11 +156,11 @@ export const TradeHistoryTable: React.FC<TradeHistoryTableProps> = ({
               : ''}
             {trades.length} {t.totalTrades.toLowerCase()}
           </span>
-          {bestTradePnl !== null && bestTradePnl > 0 && (
+          {bestTradePct !== null && bestTradePct > 0 && (
             <span className="hidden sm:inline text-xs text-slate-400 font-mono tabular-nums whitespace-nowrap">
               · {t.bestTrade}{' '}
               <span className="text-emerald-400">
-                {formatCurrency(bestTradePnl, true)}
+                {formatPercent(bestTradePct)}
               </span>
             </span>
           )}
@@ -265,22 +267,13 @@ export const TradeHistoryTable: React.FC<TradeHistoryTableProps> = ({
                 <th className="py-2 px-2 font-medium whitespace-nowrap">
                   {t.colPair}
                 </th>
-                <th className="py-2 px-2 font-medium text-right whitespace-nowrap hidden sm:table-cell">
-                  {t.colSize}
-                </th>
                 <th className="py-2 px-2 font-medium text-right whitespace-nowrap">
                   {t.colEntry}
                 </th>
                 <th className="py-2 px-2 font-medium text-right whitespace-nowrap">
                   {t.colExit}
                 </th>
-                <th className="py-2 px-2 font-medium text-right whitespace-nowrap hidden md:table-cell">
-                  {t.colFee}
-                </th>
                 <th className="py-2 px-2 font-medium text-right whitespace-nowrap">
-                  {t.colPnl}
-                </th>
-                <th className="py-2 px-2 font-medium text-right whitespace-nowrap hidden md:table-cell">
                   {t.colReturn}
                 </th>
                 <th className="py-2 pl-2 pr-5 font-medium text-right whitespace-nowrap">
@@ -315,9 +308,6 @@ export const TradeHistoryTable: React.FC<TradeHistoryTableProps> = ({
                   <td className="py-2.5 px-2 text-slate-100 font-semibold whitespace-nowrap">
                     {openPosition.pair}
                   </td>
-                  <td className="py-2.5 px-2 text-right text-slate-200 whitespace-nowrap hidden sm:table-cell">
-                    {formatCurrency(openPosition.notional)}
-                  </td>
                   <td className="py-2.5 px-2 text-right text-slate-200 whitespace-nowrap">
                     {formatPrice(
                       openPosition.marketEntryPrice ?? openPosition.entryPrice,
@@ -328,27 +318,8 @@ export const TradeHistoryTable: React.FC<TradeHistoryTableProps> = ({
                     {formatPrice(positionMarkPrice, openPosition.pair)}
                   </td>
                   <td
-                    title={`Fee ${formatCurrency(-liveOpenStats.totalFee)} · Slippage ${formatCurrency(-liveOpenStats.slippageCost)}`}
-                    className="py-2.5 px-2 text-right text-slate-400 whitespace-nowrap hidden md:table-cell"
-                  >
-                    {liveOpenStats.totalFee + liveOpenStats.slippageCost > 0
-                      ? formatCurrency(
-                          -(liveOpenStats.totalFee + liveOpenStats.slippageCost)
-                        )
-                      : '$0.00'}
-                  </td>
-                  <td
                     className={`py-2.5 px-2 text-right font-bold whitespace-nowrap ${
                       liveOpenStats.pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                    }`}
-                  >
-                    {formatCurrency(liveOpenStats.pnl, true)}
-                  </td>
-                  <td
-                    className={`py-2.5 px-2 text-right font-medium whitespace-nowrap hidden md:table-cell ${
-                      liveOpenStats.pnl >= 0
-                        ? 'text-emerald-400/90'
-                        : 'text-rose-400/90'
                     }`}
                   >
                     {formatPercent(liveOpenStats.pnlPercent)}
@@ -358,9 +329,7 @@ export const TradeHistoryTable: React.FC<TradeHistoryTableProps> = ({
                       className={
                         openPosition.trailingActive
                           ? 'text-emerald-400'
-                          : openPosition.breakevenActive
-                            ? 'text-sky-300'
-                            : 'text-sky-300'
+                          : 'text-sky-300'
                       }
                     >
                       {openPosition.trailingActive
@@ -403,26 +372,15 @@ export const TradeHistoryTable: React.FC<TradeHistoryTableProps> = ({
                       <td className="py-2.5 px-2 text-slate-100 font-semibold whitespace-nowrap">
                         {order.pair}
                       </td>
-                      <td className="py-2.5 px-2 text-right text-slate-400 whitespace-nowrap hidden sm:table-cell">
-                        {order.sizePercent}%
-                      </td>
                       <td className="py-2.5 px-2 text-right text-amber-300 font-semibold whitespace-nowrap">
                         {formatPrice(order.limitPrice, order.pair)}
                       </td>
                       <td className="py-2.5 px-2 text-right text-slate-300 whitespace-nowrap">
                         {mark ? formatPrice(mark, order.pair) : '—'}
                       </td>
-                      <td className="py-2.5 px-2 text-right text-slate-500 whitespace-nowrap hidden md:table-cell">
-                        —
-                      </td>
                       <td className="py-2.5 px-2 text-right text-slate-400 text-[11px] whitespace-nowrap">
                         {order.takeProfit
                           ? `TP ${formatPrice(order.takeProfit, order.pair)}`
-                          : '—'}
-                      </td>
-                      <td className="py-2.5 px-2 text-right text-slate-400 text-[11px] whitespace-nowrap hidden md:table-cell">
-                        {order.stopLoss
-                          ? `SL ${formatPrice(order.stopLoss, order.pair)}`
                           : '—'}
                       </td>
                       <td className="py-2.5 pl-2 pr-5 text-right text-amber-300/80 whitespace-nowrap">
@@ -437,9 +395,6 @@ export const TradeHistoryTable: React.FC<TradeHistoryTableProps> = ({
                 const isSelected = selectedTradeId === trade.id;
                 const isProfit = trade.pnl >= 0;
                 const isLong = trade.side === 'LONG';
-                const tradeFee = trade.fee ?? 0;
-                const tradeSlip = trade.slippageCost ?? 0;
-                const totalCost = tradeFee + tradeSlip;
                 const displayEntry = trade.marketEntryPrice ?? trade.entryPrice;
                 const displayExit = trade.marketExitPrice ?? trade.exitPrice;
                 const reasonLabel = getReasonLabel(trade.closedReason, t);
@@ -471,9 +426,6 @@ export const TradeHistoryTable: React.FC<TradeHistoryTableProps> = ({
                     <td className="py-2.5 px-2 text-slate-200 whitespace-nowrap">
                       {trade.pair}
                     </td>
-                    <td className="py-2.5 px-2 text-right text-slate-300 whitespace-nowrap hidden sm:table-cell">
-                      {formatCurrency(trade.notional)}
-                    </td>
                     <td className="py-2.5 px-2 text-right text-slate-300 whitespace-nowrap">
                       {formatPrice(displayEntry, trade.pair)}
                     </td>
@@ -481,25 +433,8 @@ export const TradeHistoryTable: React.FC<TradeHistoryTableProps> = ({
                       {formatPrice(displayExit, trade.pair)}
                     </td>
                     <td
-                      title={
-                        tradeSlip > 0
-                          ? `Fee ${formatCurrency(-tradeFee)} · Slippage ${formatCurrency(-tradeSlip)}`
-                          : undefined
-                      }
-                      className="py-2.5 px-2 text-right text-slate-400 whitespace-nowrap hidden md:table-cell"
-                    >
-                      {totalCost > 0 ? formatCurrency(-totalCost) : '$0.00'}
-                    </td>
-                    <td
                       className={`py-2.5 px-2 text-right font-semibold whitespace-nowrap ${
                         isProfit ? 'text-emerald-400' : 'text-rose-400'
-                      }`}
-                    >
-                      {formatCurrency(trade.pnl, true)}
-                    </td>
-                    <td
-                      className={`py-2.5 px-2 text-right whitespace-nowrap hidden md:table-cell ${
-                        isProfit ? 'text-emerald-400/90' : 'text-rose-400/90'
                       }`}
                     >
                       {formatPercent(trade.pnlPercent)}

@@ -2,7 +2,7 @@ export type PairId = string; // e.g. 'BTC/USDT', 'ETH/USDT', 'XRP/USDT', 'PEPE/U
 
 export type Timeframe = '1m' | '5m' | '15m' | '1h' | '4h' | '1d';
 
-export type CandleRangeOption = 0 | 100 | 300 | 500 | 1000;
+export type CandleRangeOption = 0 | 100 | 300 | 500 | 1000 | 2000 | 5000;
 
 export type TradeSide = 'LONG' | 'SHORT';
 
@@ -318,14 +318,21 @@ export interface LiveTestBotRuntime {
   priceChange24h: number;
   balance: number;
   liveEquity: number;
+  allocatedMargin: number;
+  realizedPnl: number;
   unrealizedPnl: number;
   unrealizedPnlPct: number;
-  netProfit: number;
-  netProfitPct: number;
+  netProfit: number; // liveEquity - bot.startingCapital
+  netProfitPct: number; // % return on bot.startingCapital
+  grossProfit: number;
+  grossLoss: number;
+  profitFactor: number | null;
+  maxDrawdownPct: number;
+  maxDrawdownUsd: number;
+  totalCosts: number;
   wins: number;
   losses: number;
   winRate: number;
-  maxDrawdownPct: number;
   openPosition: OpenPosition | null;
   limitOrders: LimitOrder[];
   tradeHistory: LiveTestClosedTrade[];

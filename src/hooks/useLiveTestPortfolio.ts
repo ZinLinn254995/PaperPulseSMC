@@ -35,6 +35,7 @@ import {
 } from '../services/liveMarketFeed';
 
 const STORAGE_LIVE_BOTS_KEY = 'paperpulse_live_test_bots_v1';
+const DEFAULT_BOT_CAPITAL = 100;
 const WARMUP_BARS = 220;
 const MAX_BOT_CANDLES = 5200;
 
@@ -49,6 +50,12 @@ export interface AddLiveTestBotInput {
   leverage: number;
   feeRate: number;
   slippageRate: number;
+}
+
+export interface UpdateLiveTestBotSettings {
+  startingCapital?: number;
+  sizePercent?: number;
+  leverage?: number;
 }
 
 export interface SeedMarketSnapshot {
@@ -72,6 +79,27 @@ function makeMarketKey(pair: PairId, timeframe: Timeframe): string {
   return `${pair}__${timeframe}`;
 }
 
+function clampCapital(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return DEFAULT_BOT_CAPITAL;
+  }
+  return Math.min(10_000_000, Math.max(10, Math.round(value * 100) / 100));
+}
+
+function clampSizePercent(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return 50;
+  }
+  return Math.min(100, Math.max(5, Math.round(value)));
+}
+
+function clampLeverage(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return 1;
+  }
+  return Math.min(50, Math.max(1, Math.round(value)));
+}
+
 function sanitizeBot(raw: Partial<LiveTestBot>): LiveTestBot | null {
   if (!isValidPairId(raw.pair)) return null;
   const validTf = TIMEFRAMES.some((tf) => tf.id === raw.timeframe)
@@ -79,12 +107,6 @@ function sanitizeBot(raw: Partial<LiveTestBot>): LiveTestBot | null {
     : '5m';
   const strategyId = sanitizeStrategyId(raw.strategyId);
   const strategyParams = sanitizeStrategyParams(raw.strategyParams, strategyId);
-  const startingCapital =
-    typeof raw.startingCapital === 'number' &&
-    Number.isFinite(raw.startingCapital) &&
-    raw.startingCapital >= 10
-      ? raw.startingCapital
-      : 100;
   const startedAt =
     typeof raw.startedAt === 'number' && Number.isFinite(raw.startedAt)
       ? raw.startedAt
@@ -109,15 +131,9 @@ function sanitizeBot(raw: Partial<LiveTestBot>): LiveTestBot | null {
     strategyId,
     strategyParams,
     wasTuned: Boolean(raw.wasTuned),
-    startingCapital,
-    sizePercent:
-      typeof raw.sizePercent === 'number' && Number.isFinite(raw.sizePercent)
-        ? raw.sizePercent
-        : 100,
-    leverage:
-      typeof raw.leverage === 'number' && Number.isFinite(raw.leverage)
-        ? raw.leverage
-        : 1,
+    startingCapital: clampCapital(raw.startingCapital),
+    sizePercent: clampSizePercent(raw.sizePercent),
+    leverage: clampLeverage(raw.leverage),
     feeRate:
       typeof raw.feeRate === 'number' && Number.isFinite(raw.feeRate)
         ? raw.feeRate
@@ -170,7 +186,6 @@ export function useLiveTestPortfolio() {
   const botsRef = useRef<LiveTestBot[]>(bots);
   botsRef.current = bots;
 
-  // Persist bots to localStorage
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_LIVE_BOTS_KEY, JSON.stringify(bots));
@@ -179,7 +194,6 @@ export function useLiveTestPortfolio() {
     }
   }, [bots]);
 
-  // Unique (pair, timeframe) keys needed by all saved bots
   const allTargetsSignature = useMemo(() => {
     const map = new Map<string, number>();
     for (const b of bots) {
@@ -195,7 +209,7 @@ export function useLiveTestPortfolio() {
       .join('|');
   }, [bots]);
 
-  // Fetch initial / catch-up historical candles for every unique (pair, timeframe) in Live Test
+  // Fetch initial / catch-up historical candles for every unique (pair, timeframe)
   useEffect(() => {
     if (bots.length === 0) {
       setIsSyncing(false);
@@ -331,7 +345,6 @@ export function useLiveTestPortfolio() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [allTargetsSignature, syncSeq]);
 
-  // Unique (pair, timeframe) targets for actively running bots
   const runningTargetsSignature = useMemo(() => {
     const keys = new Set<string>();
     for (const b of bots) {
@@ -446,7 +459,7 @@ export function useLiveTestPortfolio() {
     };
   }, [runningTargetsSignature]);
 
-  // Deterministic simulations cached per bot (recomputed on new bar, bot change, or trigger hit)
+  // Unit-normalized per-bot signal & trade replay (recomputed on new bar or bot changes)
   const simByBotId = useMemo(() => {
     const nowMs = Date.now() + serverTimeOffsetRef.current;
     const out = new Map<string, AutoTradeSimulationResult>();
@@ -543,7 +556,7 @@ export function useLiveTestPortfolio() {
     }
   }, [priceTickSeq, simByBotId]);
 
-  // Compute live runtime metrics per bot + combined portfolio totals
+  // Per-Bot Independent Simulation & Combined Portfolio Metrics
   const portfolio = useMemo(() => {
     const runtimes: LiveTestBotRuntime[] = [];
     const allOpenPositions: LiveTestOpenPositionItem[] = [];
@@ -552,7 +565,12 @@ export function useLiveTestPortfolio() {
 
     let totalStartingCapital = 0;
     let totalLiveEquity = 0;
+    let totalAllocatedMargin = 0;
+    let totalRealizedPnl = 0;
     let totalUnrealizedPnl = 0;
+    let totalGrossProfit = 0;
+    let totalGrossLoss = 0;
+    let totalCosts = 0;
     let totalWins = 0;
     let totalLosses = 0;
     let activeBotsCount = 0;
@@ -572,10 +590,25 @@ export function useLiveTestPortfolio() {
           : (market?.candles[market.candles.length - 1]?.close ?? 0);
       const priceChange24h = market?.priceChange24h ?? 0;
 
-      const balance = sim ? sim.balance : bot.startingCapital;
-      const openPosition = sim ? sim.openPosition : null;
+      const openPosition = sim?.openPosition ?? null;
       const limitOrders = sim ? sim.limitOrders : [];
-      const rawHistory = sim ? sim.tradeHistory : [];
+      const balance = sim ? sim.balance : bot.startingCapital;
+      const allocatedMargin = openPosition?.margin ?? 0;
+
+      const mappedTrades: LiveTestClosedTrade[] = (sim?.tradeHistory ?? []).map(
+        (tr) => ({
+          ...tr,
+          id: `${bot.id}__${tr.id}`,
+          botId: bot.id,
+          strategyId: bot.strategyId,
+          timeframe: bot.timeframe,
+        })
+      );
+
+      const chronologicalBotTrades = [...mappedTrades].sort(
+        (a, b) => a.exitTime - b.exitTime
+      );
+      const botTrades = [...chronologicalBotTrades].reverse();
 
       const openStats =
         openPosition && livePrice > 0
@@ -583,39 +616,57 @@ export function useLiveTestPortfolio() {
           : null;
       const unrealizedPnl = openStats?.pnl ?? 0;
       const unrealizedPnlPct = openStats?.pnlPercent ?? 0;
-      const liveEquity = Math.max(0, balance + unrealizedPnl);
+
+      let realizedPnl = 0;
+      let grossProfit = 0;
+      let grossLoss = 0;
+      let wins = 0;
+      let losses = 0;
+      let botCosts = openPosition?.entryFee ?? 0;
+
+      let botRunningEq = bot.startingCapital;
+      let botPeakEq = bot.startingCapital;
+      let botMaxDdPct = 0;
+      let botMaxDdUsd = 0;
+
+      for (const tr of chronologicalBotTrades) {
+        realizedPnl += tr.pnl;
+        if (tr.pnl > 0) {
+          wins += 1;
+          grossProfit += tr.pnl;
+        } else {
+          losses += 1;
+          grossLoss += Math.abs(tr.pnl);
+        }
+        botCosts += (tr.fee ?? 0) + (tr.slippageCost ?? 0);
+
+        botRunningEq = Math.max(0, botRunningEq + tr.pnl);
+        if (botRunningEq > botPeakEq) botPeakEq = botRunningEq;
+        const ddUsd = Math.max(0, botPeakEq - botRunningEq);
+        const ddPct = botPeakEq > 0 ? (ddUsd / botPeakEq) * 100 : 0;
+        if (ddPct > botMaxDdPct) botMaxDdPct = ddPct;
+        if (ddUsd > botMaxDdUsd) botMaxDdUsd = ddUsd;
+      }
+
+      const liveEquity = Math.max(0, balance + allocatedMargin + unrealizedPnl);
+      if (liveEquity > botPeakEq) botPeakEq = liveEquity;
+      const liveDdUsd = Math.max(0, botPeakEq - liveEquity);
+      const liveDdPct = botPeakEq > 0 ? (liveDdUsd / botPeakEq) * 100 : 0;
+      if (liveDdPct > botMaxDdPct) botMaxDdPct = liveDdPct;
+      if (liveDdUsd > botMaxDdUsd) botMaxDdUsd = liveDdUsd;
+
       const netProfit = liveEquity - bot.startingCapital;
       const netProfitPct =
         bot.startingCapital > 0 ? (netProfit / bot.startingCapital) * 100 : 0;
-
-      let wins = 0;
-      let losses = 0;
-      let runningEq = bot.startingCapital;
-      let peakEq = bot.startingCapital;
-      let maxDdPct = 0;
-
-      const chronological = [...rawHistory].sort(
-        (a, b) => a.tradeNumber - b.tradeNumber
-      );
-      for (const tr of chronological) {
-        if (tr.pnl > 0) wins += 1;
-        else losses += 1;
-        runningEq = Math.max(0, runningEq + tr.pnl);
-        if (runningEq > peakEq) peakEq = runningEq;
-        const dd = peakEq > 0 ? ((peakEq - runningEq) / peakEq) * 100 : 0;
-        if (dd > maxDdPct) maxDdPct = dd;
-      }
-      if (liveEquity > peakEq) peakEq = liveEquity;
-      const liveDd = peakEq > 0 ? ((peakEq - liveEquity) / peakEq) * 100 : 0;
-      if (liveDd > maxDdPct) maxDdPct = liveDd;
-
-      const taggedHistory: LiveTestClosedTrade[] = rawHistory.map((tr) => ({
-        ...tr,
-        id: `${bot.id}__${tr.id}`,
-        botId: bot.id,
-        strategyId: bot.strategyId,
-        timeframe: bot.timeframe,
-      }));
+      const totalBotClosed = wins + losses;
+      const profitFactor =
+        totalBotClosed === 0
+          ? null
+          : grossLoss === 0
+            ? grossProfit > 0
+              ? Infinity
+              : 0
+            : grossProfit / grossLoss;
 
       if (openPosition) {
         allOpenPositions.push({
@@ -635,15 +686,18 @@ export function useLiveTestPortfolio() {
         });
       }
 
-      allClosedTrades.push(...taggedHistory);
-
+      allClosedTrades.push(...botTrades);
       totalStartingCapital += bot.startingCapital;
       totalLiveEquity += liveEquity;
+      totalAllocatedMargin += allocatedMargin;
+      totalRealizedPnl += realizedPnl;
       totalUnrealizedPnl += unrealizedPnl;
+      totalGrossProfit += grossProfit;
+      totalGrossLoss += grossLoss;
+      totalCosts += botCosts;
       totalWins += wins;
       totalLosses += losses;
 
-      const totalBotClosed = wins + losses;
       runtimes.push({
         bot,
         isLoading: Boolean(market?.isLoading || (!sim && !market?.error)),
@@ -652,21 +706,53 @@ export function useLiveTestPortfolio() {
         priceChange24h,
         balance,
         liveEquity,
+        allocatedMargin,
+        realizedPnl,
         unrealizedPnl,
         unrealizedPnlPct,
         netProfit,
         netProfitPct,
+        grossProfit,
+        grossLoss,
+        profitFactor,
+        maxDrawdownPct: botMaxDdPct,
+        maxDrawdownUsd: botMaxDdUsd,
+        totalCosts: botCosts,
         wins,
         losses,
         winRate: totalBotClosed > 0 ? (wins / totalBotClosed) * 100 : 0,
-        maxDrawdownPct: maxDdPct,
         openPosition,
         limitOrders,
-        tradeHistory: taggedHistory,
+        tradeHistory: botTrades,
         latestSignal: sim?.latestSignal ?? null,
         evaluatedBars: sim?.evaluatedBars ?? 0,
       });
     }
+
+    // Overall peak-to-trough max drawdown across combined chronological trade curve
+    const chronologicalAllTrades = [...allClosedTrades].sort(
+      (a, b) => a.exitTime - b.exitTime
+    );
+    let overallRunningEq = totalStartingCapital;
+    let overallPeakEq = totalStartingCapital;
+    let overallMaxDrawdownPct = 0;
+    let overallMaxDrawdownUsd = 0;
+
+    for (const tr of chronologicalAllTrades) {
+      overallRunningEq = Math.max(0, overallRunningEq + tr.pnl);
+      if (overallRunningEq > overallPeakEq) overallPeakEq = overallRunningEq;
+      const ddUsd = Math.max(0, overallPeakEq - overallRunningEq);
+      const ddPct = overallPeakEq > 0 ? (ddUsd / overallPeakEq) * 100 : 0;
+      if (ddPct > overallMaxDrawdownPct) overallMaxDrawdownPct = ddPct;
+      if (ddUsd > overallMaxDrawdownUsd) overallMaxDrawdownUsd = ddUsd;
+    }
+
+    if (totalLiveEquity > overallPeakEq) overallPeakEq = totalLiveEquity;
+    const finalDdUsd = Math.max(0, overallPeakEq - totalLiveEquity);
+    const finalDdPct =
+      overallPeakEq > 0 ? (finalDdUsd / overallPeakEq) * 100 : 0;
+    if (finalDdPct > overallMaxDrawdownPct) overallMaxDrawdownPct = finalDdPct;
+    if (finalDdUsd > overallMaxDrawdownUsd) overallMaxDrawdownUsd = finalDdUsd;
 
     allClosedTrades.sort((a, b) => b.exitTime - a.exitTime);
 
@@ -678,6 +764,14 @@ export function useLiveTestPortfolio() {
     const totalClosedTrades = totalWins + totalLosses;
     const overallWinRate =
       totalClosedTrades > 0 ? (totalWins / totalClosedTrades) * 100 : 0;
+    const overallProfitFactor =
+      totalClosedTrades === 0
+        ? null
+        : totalGrossLoss === 0
+          ? totalGrossProfit > 0
+            ? Infinity
+            : 0
+          : totalGrossProfit / totalGrossLoss;
 
     return {
       runtimes,
@@ -686,9 +780,17 @@ export function useLiveTestPortfolio() {
       allClosedTrades,
       totalStartingCapital,
       totalLiveEquity,
+      totalAllocatedMargin,
+      totalRealizedPnl,
       totalUnrealizedPnl,
       totalNetProfit,
       totalNetProfitPct,
+      totalGrossProfit,
+      totalGrossLoss,
+      overallProfitFactor,
+      overallMaxDrawdownPct,
+      overallMaxDrawdownUsd,
+      totalCosts,
       totalWins,
       totalLosses,
       totalClosedTrades,
@@ -735,9 +837,9 @@ export function useLiveTestPortfolio() {
           input.strategyId
         ),
         wasTuned: Boolean(input.wasTuned),
-        startingCapital: Math.max(10, input.startingCapital),
-        sizePercent: input.sizePercent,
-        leverage: input.leverage,
+        startingCapital: clampCapital(input.startingCapital),
+        sizePercent: clampSizePercent(input.sizePercent),
+        leverage: clampLeverage(input.leverage),
         feeRate: input.feeRate,
         slippageRate: input.slippageRate,
         startedAt: nowMs,
@@ -769,6 +871,33 @@ export function useLiveTestPortfolio() {
       setBots((prev) => [newBot, ...prev]);
       setSimEpoch((e) => e + 1);
       return { bot: newBot, alreadyExists: false };
+    },
+    []
+  );
+
+  const updateBotSettings = useCallback(
+    (botId: string, patch: UpdateLiveTestBotSettings) => {
+      setBots((prev) =>
+        prev.map((b) => {
+          if (b.id !== botId) return b;
+          return {
+            ...b,
+            startingCapital:
+              patch.startingCapital !== undefined
+                ? clampCapital(patch.startingCapital)
+                : b.startingCapital,
+            sizePercent:
+              patch.sizePercent !== undefined
+                ? clampSizePercent(patch.sizePercent)
+                : b.sizePercent,
+            leverage:
+              patch.leverage !== undefined
+                ? clampLeverage(patch.leverage)
+                : b.leverage,
+          };
+        })
+      );
+      setSimEpoch((e) => e + 1);
     },
     []
   );
@@ -833,6 +962,7 @@ export function useLiveTestPortfolio() {
     feedStatus,
     isSyncing,
     addBot,
+    updateBotSettings,
     toggleBotRunning,
     pauseAllBots,
     resumeAllBots,

@@ -21,6 +21,7 @@ import {
   StrategyId,
   StrategyLabBenchmarkRow,
   StrategyParams,
+  Timeframe,
 } from '../types/trading';
 import {
   TIMEFRAMES,
@@ -46,6 +47,8 @@ interface StrategyLabSidebarProps {
   openPosition: OpenPosition | null;
   tradeHistory: ClosedTrade[];
   lastClosedFlash: { pnl: number; seq: number } | null;
+  activeTimeframe: Timeframe;
+  onSelectTimeframe: (tf: Timeframe) => void;
   candleRange: CandleRangeOption;
   onChangeCandleRange: (bars: CandleRangeOption) => void;
   onUpdateConfig: (patch: Partial<AutoTradeConfig>) => void;
@@ -76,7 +79,9 @@ const SLIPPAGE_OPTIONS = [
   { label: '0.02%', value: 0.0002 },
   { label: '0.05%', value: 0.0005 },
 ];
-const CANDLE_RANGE_OPTIONS: CandleRangeOption[] = [100, 300, 500, 1000];
+const CANDLE_RANGE_OPTIONS: CandleRangeOption[] = [
+  100, 300, 500, 1000, 2000, 5000,
+];
 
 function formatCompactDuration(ms: number): string {
   const totalMinutes = Math.max(1, Math.round(ms / 60_000));
@@ -136,6 +141,8 @@ export const StrategyLabSidebar: React.FC<StrategyLabSidebarProps> = ({
   openPosition,
   tradeHistory,
   lastClosedFlash,
+  activeTimeframe,
+  onSelectTimeframe,
   candleRange,
   onChangeCandleRange,
   onUpdateConfig,
@@ -512,9 +519,66 @@ export const StrategyLabSidebar: React.FC<StrategyLabSidebarProps> = ({
 
       {/* 3. Compact Live Simulation Settings */}
       <div className="px-3.5 py-3 bg-[#0B101B]/70 border-b border-slate-800/80 space-y-2.5">
-        {/* Row 1: Capital + Test Window */}
-        <div className="grid grid-cols-[112px_minmax(0,1fr)] gap-2.5">
-          <div className="space-y-1">
+        {/* Row 1: Full-Width Timeframe Switcher */}
+        <div className="space-y-1 min-w-0">
+          <div className="flex items-center justify-between gap-1 text-[11px]">
+            <span className="font-medium text-slate-400">Timeframe</span>
+            <span className="font-mono tabular-nums text-slate-500">
+              {tfLabel}
+            </span>
+          </div>
+          <div
+            role="group"
+            aria-label="Timeframe"
+            className="grid grid-cols-6 w-full bg-[#090D16] border border-slate-800 rounded-md p-0.5"
+          >
+            {TIMEFRAMES.map((tf) => (
+              <button
+                key={tf.id}
+                type="button"
+                onClick={() => onSelectTimeframe(tf.id)}
+                className={`h-7 w-full text-[11px] font-mono font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                  activeTimeframe === tf.id
+                    ? 'bg-slate-700/90 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {tf.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Row 2: Full-Width Candle Range (100 to 5000) */}
+        <div className="space-y-1 min-w-0">
+          <div className="flex items-center justify-between gap-1 text-[11px]">
+            <span className="font-medium text-slate-400">Candles</span>
+            <span className="font-mono tabular-nums text-slate-500 truncate">
+              ≈ {formatCompactDuration(effectiveRange * tfMs)}
+            </span>
+          </div>
+          <div className="grid grid-cols-6 w-full bg-[#090D16] border border-slate-800 rounded-md p-0.5">
+            {CANDLE_RANGE_OPTIONS.map((bars) => (
+              <button
+                key={bars}
+                type="button"
+                title={`${bars} × ${tfLabel}`}
+                onClick={() => onChangeCandleRange(bars)}
+                className={`h-7 w-full text-[11px] font-mono font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                  effectiveRange === bars
+                    ? 'bg-slate-700/90 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {bars}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Row 2: Capital + Position Size + Leverage */}
+        <div className="grid grid-cols-2 sm:grid-cols-[92px_minmax(0,1.15fr)_minmax(0,1fr)] gap-2">
+          <div className="space-y-1 col-span-2 sm:col-span-1">
             <label
               htmlFor="auto-capital-input"
               className="block text-[11px] font-medium text-slate-400"
@@ -522,7 +586,7 @@ export const StrategyLabSidebar: React.FC<StrategyLabSidebarProps> = ({
               {t.capitalAmount}
             </label>
             <div className="relative flex items-center">
-              <span className="pointer-events-none absolute left-2.5 text-xs font-mono text-slate-500">
+              <span className="pointer-events-none absolute left-2 text-xs font-mono text-slate-500">
                 $
               </span>
               <input
@@ -534,41 +598,12 @@ export const StrategyLabSidebar: React.FC<StrategyLabSidebarProps> = ({
                 value={capitalText}
                 onChange={(e) => handleCapitalChange(e.target.value)}
                 onBlur={handleCapitalBlur}
-                className="w-full h-8 pl-6 pr-2 text-xs font-mono tabular-nums text-slate-100 bg-[#090D16] border border-slate-800 rounded-md focus:outline-none focus:border-emerald-500/60"
+                className="w-full h-8 pl-5 pr-1.5 text-xs font-mono tabular-nums text-slate-100 bg-[#090D16] border border-slate-800 rounded-md focus:outline-none focus:border-emerald-500/60"
               />
             </div>
           </div>
 
           <div className="space-y-1 min-w-0">
-            <div className="flex items-center justify-between gap-1 text-[11px]">
-              <span className="font-medium text-slate-400">Candles</span>
-              <span className="font-mono tabular-nums text-slate-500 truncate">
-                ≈ {formatCompactDuration(effectiveRange * tfMs)}
-              </span>
-            </div>
-            <div className="grid grid-cols-4 bg-[#090D16] border border-slate-800 rounded-md p-0.5">
-              {CANDLE_RANGE_OPTIONS.map((bars) => (
-                <button
-                  key={bars}
-                  type="button"
-                  title={`${bars} × ${tfLabel}`}
-                  onClick={() => onChangeCandleRange(bars)}
-                  className={`h-7 text-[11px] font-mono font-medium rounded transition-colors cursor-pointer ${
-                    effectiveRange === bars
-                      ? 'bg-slate-700/90 text-white'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {bars}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        {/* Row 2: Size + Leverage */}
-        <div className="grid grid-cols-2 gap-2.5">
-          <div className="space-y-1">
             <div className="text-[11px] font-medium text-slate-400">
               {t.positionSize}
             </div>
@@ -590,7 +625,7 @@ export const StrategyLabSidebar: React.FC<StrategyLabSidebarProps> = ({
             </div>
           </div>
 
-          <div className="space-y-1">
+          <div className="space-y-1 min-w-0">
             <div className="text-[11px] font-medium text-slate-400">
               {t.leverage}
             </div>
